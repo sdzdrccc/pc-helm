@@ -7,6 +7,7 @@ import UiButton from "../components/ui/UiButton.vue";
 interface HardwareItem {
   label: string;
   value: string;
+  group?: string;
 }
 
 interface HardwareSection {
@@ -42,6 +43,14 @@ onMounted(load);
 
 function toggle(title: string) {
   expanded.value = expanded.value === title ? null : title;
+}
+
+/// 多设备条目：同一设备的连续条目只在首条前渲染分组标题。
+function showGroup(items: HardwareItem[], index: number): boolean {
+  const current = items[index]?.group;
+  if (!current) return false;
+  if (index === 0) return true;
+  return items[index - 1].group !== current;
 }
 </script>
 
@@ -97,7 +106,14 @@ function toggle(title: string) {
             v-if="expanded === section.title"
             class="grid grid-cols-[120px_1fr] gap-y-2 pb-4 pl-9 pr-3 text-sm"
           >
-            <template v-for="entry in section.items" :key="entry.label">
+            <template v-for="(entry, index) in section.items" :key="index">
+              <div
+                v-if="showGroup(section.items, index)"
+                class="col-span-2 mt-3 border-t border-border pt-2 text-xs font-semibold text-fg-muted"
+                :class="index === 0 ? 'mt-0' : ''"
+              >
+                {{ entry.group }}
+              </div>
               <span class="text-fg-muted">{{ entry.label }}</span>
               <span class="break-all">{{ entry.value || "—" }}</span>
             </template>

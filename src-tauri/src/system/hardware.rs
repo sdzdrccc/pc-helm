@@ -25,6 +25,16 @@ fn item(label: &str, value: impl Into<String>) -> HardwareItem {
     HardwareItem {
         label: label.to_string(),
         value: value.into(),
+        group: None,
+    }
+}
+
+/// 多设备条目：标记归属设备，前端按分组渲染分隔。
+fn item_in(label: &str, value: impl Into<String>, group: &str) -> HardwareItem {
+    HardwareItem {
+        label: label.to_string(),
+        value: value.into(),
+        group: Some(group.to_string()),
     }
 }
 
@@ -190,18 +200,19 @@ fn memory_section(modules: &[HashMap<String, String>]) -> HardwareSection {
         items.push(item("说明", "未读取到内存条信息"));
     } else {
         for (index, row) in modules.iter().enumerate() {
+            let group = format!("内存条 {}", index + 1);
             let capacity = pick(row, "Capacity");
             let size = if capacity.is_empty() {
                 "—".to_string()
             } else {
                 format!("{} GB", bytes_to_gb(&capacity))
             };
-            items.push(item(&format!("内存{} 名称", index + 1), pick(row, "PartNumber")));
-            items.push(item("厂商", pick(row, "Manufacturer")));
-            items.push(item("大小", size));
-            items.push(item("频率", format!("{} MHz", pick(row, "Speed"))));
-            items.push(item("插槽", pick(row, "DeviceLocator")));
-            items.push(item("数据宽度", pick(row, "DataWidth")));
+            items.push(item_in("名称", pick(row, "PartNumber"), &group));
+            items.push(item_in("厂商", pick(row, "Manufacturer"), &group));
+            items.push(item_in("大小", size, &group));
+            items.push(item_in("频率", format!("{} MHz", pick(row, "Speed")), &group));
+            items.push(item_in("插槽", pick(row, "DeviceLocator"), &group));
+            items.push(item_in("数据宽度", pick(row, "DataWidth"), &group));
         }
     }
 
@@ -309,14 +320,18 @@ fn disk_section(disks: &[HashMap<String, String>]) -> HardwareSection {
         items.push(item("说明", "未读取到物理硬盘"));
     } else {
         for (index, row) in disks.iter().enumerate() {
-            items.push(item(&format!("硬盘{} 名称", index + 1), pick(row, "Model")));
-            items.push(item("厂商", pick(row, "Manufacturer")));
-            items.push(item("大小", format!("{} GB", bytes_to_gb(&pick(row, "Size")))));
-            items.push(item(
+            let group = format!("硬盘 {}", index + 1);
+            items.push(item_in("名称", pick(row, "Model"), &group));
+            items.push(item_in("厂商", pick(row, "Manufacturer"), &group));
+            items.push(
+                item_in("大小", format!("{} GB", bytes_to_gb(&pick(row, "Size"))), &group),
+            );
+            items.push(item_in(
                 "主硬盘",
                 if index == 0 { "是" } else { "否" },
+                &group,
             ));
-            items.push(item("序列号", pick(row, "SerialNumber")));
+            items.push(item_in("序列号", pick(row, "SerialNumber"), &group));
         }
     }
 
@@ -532,14 +547,16 @@ fn other_section(
     let mut items = Vec::new();
 
     for (index, row) in nets.iter().enumerate() {
-        items.push(item(&format!("网卡{} 名称", index + 1), pick(row, "Name")));
-        items.push(item("厂商", pick(row, "Manufacturer")));
-        items.push(item("Mac 地址", pick(row, "MACAddress")));
+        let group = format!("网卡 {}", index + 1);
+        items.push(item_in("名称", pick(row, "Name"), &group));
+        items.push(item_in("厂商", pick(row, "Manufacturer"), &group));
+        items.push(item_in("Mac 地址", pick(row, "MACAddress"), &group));
     }
 
     for (index, row) in sounds.iter().enumerate() {
-        items.push(item(&format!("声卡{} 名称", index + 1), pick(row, "Name")));
-        items.push(item("厂商", pick(row, "Manufacturer")));
+        let group = format!("声卡 {}", index + 1);
+        items.push(item_in("名称", pick(row, "Name"), &group));
+        items.push(item_in("厂商", pick(row, "Manufacturer"), &group));
     }
 
     if items.is_empty() {
