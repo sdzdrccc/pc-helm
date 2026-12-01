@@ -1,0 +1,25 @@
+[package]
+name = "pc-helm"
+version = "0.1.0"
+description = "掌控电脑 —— 极简、锋利、可回退的 Windows 系统工具"
+edition = "2021"
+rust-version = "1.77.2"
+
+[lib]
+name = "pc_helm_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+windows = { version = "0.101", features = [
+  "Win32_Foundation",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Registry",
+  "Win32_System_SystemInformation",
+  "Win32_System_WindowsProgramming",
+] }

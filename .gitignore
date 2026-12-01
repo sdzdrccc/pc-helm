@@ -1,0 +1,22 @@
+# 依赖
+node_modules/
+
+# 前端构建产物
+dist/
+
+# Rust 编译产物
+src-tauri/target/
+
+# 本地环境与日志
+.cargo/
+*.log
+.DS_Store
+
+# 编辑器
+.vscode/
+.idea/
+*.swp
+
+# 临时文件
+*.tmp
+Thumbs.db

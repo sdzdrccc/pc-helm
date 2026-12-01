@@ -1,0 +1,130 @@
+@import "tailwindcss";
+
+/*
+ * 视觉令牌唯一来源。
+ * 组件里只允许引用这里导出的 Tailwind 工具类或 CSS 变量，
+ * 禁止写死颜色、圆角、阴影、字体值。
+ */
+
+:root {
+  /* 颜色 · 亮色 */
+  --bg: #ffffff;
+  --surface: #f5f5f5;
+  --surface-raised: #ffffff;
+  --fg: #000000;
+  --fg-muted: #666666;
+  --fg-faint: #999999;
+  --border: #e5e5e5;
+  --border-strong: #000000;
+  --accent: #000000;
+  --accent-fg: #ffffff;
+
+  /* 字体 */
+  --font-ui: "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --font-code: "JetBrains Mono", Consolas, monospace;
+  --size-12: 12px;
+  --size-14: 14px;
+  --size-16: 16px;
+  --size-20: 20px;
+  --size-28: 28px;
+  --weight-regular: 400;
+  --weight-heading: 600;
+
+  /* 几何 */
+  --radius: 0px;
+  --radius-max: 2px;
+  --border-width: 1px;
+  --border-width-strong: 2px;
+  --space-unit: 4px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --row-height: 40px;
+  --group-row-height: 48px;
+  --sidebar-width: 220px;
+  --page-padding: 20px;
+  --cut-size: 6px;
+
+  /* 动效 */
+  --duration-fast: 120ms;
+
+  /* 状态纹理：危险项斜纹填充（功能性纹理，非装饰渐变） */
+  --hatch-size: 4px;
+  --hatch-line: 1px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0a0a0a;
+    --surface: #141414;
+    --surface-raised: #1c1c1c;
+    --fg: #fafafa;
+    --fg-muted: #a3a3a3;
+    --fg-faint: #666666;
+    --border: #333333;
+    --border-strong: #fafafa;
+    --accent: #ffffff;
+    --accent-fg: #000000;
+  }
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-raised: var(--surface-raised);
+  --color-fg: var(--fg);
+  --color-fg-muted: var(--fg-muted);
+  --color-fg-faint: var(--fg-faint);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-accent: var(--accent);
+  --color-accent-fg: var(--accent-fg);
+
+  --font-sans: var(--font-ui);
+  --font-mono: var(--font-code);
+
+  --text-xs: var(--size-12);
+  --text-sm: var(--size-14);
+  --text-base: var(--size-16);
+  --text-lg: var(--size-20);
+  --text-xl: var(--size-28);
+
+  --spacing: var(--space-unit);
+}
+
+/* 标志性切角：仅用于主按钮与选中态 */
+.cut-corner {
+  clip-path: polygon(
+    0 0,
+    100% 0,
+    100% calc(100% - var(--cut-size)),
+    calc(100% - var(--cut-size)) 100%,
+    0 100%
+  );
+}
+
+/* 危险态斜纹填充 */
+.hatch-danger {
+  background-image: repeating-linear-gradient(
+    45deg,
+    transparent 0,
+    transparent var(--hatch-size),
+    var(--fg-faint) var(--hatch-size),
+    var(--fg-faint) calc(var(--hatch-size) + var(--hatch-line))
+  );
+}
+
+/* 警告态虚线边框 */
+.outline-warning {
+  border-style: dashed;
+  border-width: var(--border-width-strong);
+}
+
+/* 焦点态：实线，无光晕 */
+.focus-hard:focus-visible {
+  outline: var(--border-width-strong) solid var(--fg);
+  outline-offset: 0;
+}
