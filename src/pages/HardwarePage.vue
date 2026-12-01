@@ -51,7 +51,7 @@ function toggle(title: string) {
       class="flex h-16 shrink-0 items-center justify-between border-b border-border px-5"
     >
       <div>
-        <h1 class="text-lg font-semibold leading-none">硬件检测</h1>
+        <h1 class="text-lg font-semibold leading-none">硬件信息</h1>
         <p class="mt-1 text-xs text-fg-muted">
           本机硬件详情 · 点击分类展开
         </p>
