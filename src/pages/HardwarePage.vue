@@ -1,31 +1,37 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-import { RefreshCw } from "@lucide/vue";
+import { ChevronDown, ChevronRight, RefreshCw } from "@lucide/vue";
 import UiButton from "../components/ui/UiButton.vue";
 
-interface HardwareInfo {
-  cpu: string;
-  cpuCores: number;
-  memoryGb: number;
-  motherboard: string;
-  gpu: string;
-  architecture: string;
+interface HardwareItem {
+  label: string;
+  value: string;
 }
 
-const info = ref<HardwareInfo | null>(null);
+interface HardwareSection {
+  title: string;
+  summary: string;
+  items: HardwareItem[];
+}
+
+const sections = ref<HardwareSection[]>([]);
 const loading = ref(true);
 const error = ref("");
 const refreshing = ref(false);
+const expanded = ref<string | null>("处理器");
 
 async function load() {
   refreshing.value = true;
   error.value = "";
   try {
-    info.value = await invoke<HardwareInfo>("get_hardware_info");
+    sections.value = await invoke<HardwareSection[]>("get_hardware_info");
+    if (sections.value.length > 0 && expanded.value === null) {
+      expanded.value = sections.value[0].title;
+    }
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
-    info.value = null;
+    sections.value = [];
   } finally {
     loading.value = false;
     refreshing.value = false;
@@ -34,26 +40,8 @@ async function load() {
 
 onMounted(load);
 
-const rows = [
-  { label: "处理器", key: "cpu" },
-  { label: "逻辑核心", key: "cpuCores" },
-  { label: "物理内存", key: "memoryGb" },
-  { label: "主板", key: "motherboard" },
-  { label: "显卡", key: "gpu" },
-  { label: "架构", key: "architecture" },
-] as const;
-
-function display(row: (typeof rows)[number]): string {
-  const data = info.value;
-  if (!data) return "—";
-  switch (row.key) {
-    case "cpuCores":
-      return `${data.cpuCores} 核`;
-    case "memoryGb":
-      return `${data.memoryGb} GB`;
-    default:
-      return data[row.key] || "—";
-  }
+function toggle(title: string) {
+  expanded.value = expanded.value === title ? null : title;
 }
 </script>
 
@@ -64,11 +52,13 @@ function display(row: (typeof rows)[number]): string {
     >
       <div>
         <h1 class="text-lg font-semibold leading-none">硬件检测</h1>
-        <p class="mt-1 text-xs text-fg-muted">本机硬件信息 · 只读扫描</p>
+        <p class="mt-1 text-xs text-fg-muted">
+          本机硬件详情 · 点击分类展开
+        </p>
       </div>
       <UiButton variant="ghost" :disabled="refreshing" @click="load">
         <RefreshCw :size="14" />
-        {{ refreshing ? "读取中" : "刷新" }}
+        {{ refreshing ? "读取中" : "重新检测" }}
       </UiButton>
     </header>
 
@@ -79,20 +69,39 @@ function display(row: (typeof rows)[number]): string {
 
       <div v-else-if="loading" class="text-sm text-fg-muted">读取中…</div>
 
-      <template v-else-if="info">
+      <template v-else>
         <div
-          class="grid h-8 grid-cols-[140px_1fr] items-center border-b border-strong text-xs font-semibold text-fg-muted"
+          v-for="section in sections"
+          :key="section.title"
+          class="border-b border-border"
         >
-          <span>项目</span>
-          <span>信息</span>
-        </div>
-        <div
-          v-for="row in rows"
-          :key="row.key"
-          class="grid h-10 grid-cols-[140px_1fr] items-center border-b border-border text-sm"
-        >
-          <span class="text-fg-muted">{{ row.label }}</span>
-          <span class="truncate pr-3">{{ display(row) }}</span>
+          <button
+            class="focus-hard flex h-12 w-full items-center gap-3 pr-3 text-left transition-colors duration-100 hover:bg-surface"
+            :aria-expanded="expanded === section.title"
+            @click="toggle(section.title)"
+          >
+            <component
+              :is="expanded === section.title ? ChevronDown : ChevronRight"
+              :size="14"
+              class="shrink-0 text-fg-muted"
+            />
+            <span class="w-20 shrink-0 text-sm font-semibold">
+              {{ section.title }}
+            </span>
+            <span class="min-w-0 flex-1 truncate text-sm text-fg-muted">
+              {{ section.summary }}
+            </span>
+          </button>
+
+          <div
+            v-if="expanded === section.title"
+            class="grid grid-cols-[120px_1fr] gap-y-2 pb-4 pl-9 pr-3 text-sm"
+          >
+            <template v-for="entry in section.items" :key="entry.label">
+              <span class="text-fg-muted">{{ entry.label }}</span>
+              <span class="break-all">{{ entry.value || "—" }}</span>
+            </template>
+          </div>
         </div>
       </template>
     </div>

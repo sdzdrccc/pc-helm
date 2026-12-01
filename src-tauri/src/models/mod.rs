@@ -7,5 +7,5 @@ pub mod startup;
 pub use apps::PreinstalledApp;
 pub use device::DeviceInfo;
 pub use disk::DiskInfo;
-pub use hardware::HardwareInfo;
+pub use hardware::{HardwareItem, HardwareSection};
 pub use startup::StartupEntry;

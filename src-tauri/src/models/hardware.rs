@@ -1,13 +1,21 @@
 use serde::Serialize;
 
-/// 硬件检测结果。
+/// 硬件信息中的一条键值。
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct HardwareInfo {
-    pub cpu: String,
-    pub cpu_cores: u32,
-    pub memory_gb: u32,
-    pub motherboard: String,
-    pub gpu: String,
-    pub architecture: String,
+pub struct HardwareItem {
+    pub label: String,
+    pub value: String,
+}
+
+/// 一个硬件分类（可展开）。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HardwareSection {
+    /// 分类名，如「处理器」。
+    pub title: String,
+    /// 收起时显示的一行摘要。
+    pub summary: String,
+    /// 展开后的详情。
+    pub items: Vec<HardwareItem>,
 }
