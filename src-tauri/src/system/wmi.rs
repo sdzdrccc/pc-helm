@@ -10,8 +10,11 @@ use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, EOAC_NONE, RPC_C_AUTHN_LEVEL_CALL,
     RPC_C_IMP_LEVEL_IMPERSONATE,
 };
+use windows::Win32::System::Ole::SafeArrayGetElement;
 use windows::Win32::System::Rpc::{RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE};
-use windows::Win32::System::Variant::{VariantClear, VariantToStringAlloc, VARIANT};
+use windows::Win32::System::Variant::{
+    VariantClear, VariantToStringAlloc, VARIANT, VT_ARRAY, VT_UI2,
+};
 use windows::Win32::System::Wmi::{
     IWbemClassObject, IWbemLocator, WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY,
     WBEM_GENERIC_FLAG_TYPE,
@@ -132,6 +135,17 @@ unsafe fn read_row(object: &IWbemClassObject, fields: &[&str]) -> HashMap<String
 }
 
 unsafe fn variant_text(variant: &VARIANT) -> Option<String> {
+    // WmiMonitorID 等类的字段是 uint16 数组，VariantToStringAlloc 处理不了。
+    let vt = variant.Anonymous.Anonymous.vt.0;
+    if vt & VT_ARRAY.0 != 0 && vt & VT_UI2.0 != 0 {
+        if let Some(text) = uint16_array_text(variant) {
+            if !text.trim().is_empty() {
+                return Some(text.trim().to_string());
+            }
+        }
+        return None;
+    }
+
     let allocated = VariantToStringAlloc(variant).ok()?;
     let text = allocated.to_string().unwrap_or_default();
     CoTaskMemFree(Some(allocated.0 as *const core::ffi::c_void));
@@ -140,6 +154,42 @@ unsafe fn variant_text(variant: &VARIANT) -> Option<String> {
         None
     } else {
         Some(text.trim().to_string())
+    }
+}
+
+/// 读取 SAFEARRAY(VT_UI2) 并拼成字符串，逐元素取、遇 0 或越界停止。
+unsafe fn uint16_array_text(variant: &VARIANT) -> Option<String> {
+    let array = variant.Anonymous.Anonymous.Anonymous.parray;
+    if array.is_null() {
+        return None;
+    }
+
+    let mut text = String::new();
+    for index in 0..512u32 {
+        let mut code = 0u16;
+        let indices: [i32; 1] = [index as i32];
+        let ok = SafeArrayGetElement(
+            array,
+            indices.as_ptr(),
+            &mut code as *mut u16 as *mut core::ffi::c_void,
+        )
+        .is_ok();
+        if !ok || code == 0 {
+            break;
+        }
+        match char::from_u32(code as u32) {
+            Some(ch) => text.push(ch),
+            None => break,
+        }
+        if text.len() > 256 {
+            break;
+        }
+    }
+
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
     }
 }
 

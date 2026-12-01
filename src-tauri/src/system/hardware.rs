@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use windows::core::w;
+use windows::core::PCWSTR;
 use windows::Win32::Graphics::Gdi::{EnumDisplaySettingsW, DEVMODEW, ENUM_CURRENT_SETTINGS};
 use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
 use windows::Win32::System::SystemInformation::{
@@ -11,7 +12,7 @@ use windows::Win32::System::SystemInformation::{
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
 
 use crate::models::hardware::{HardwareItem, HardwareSection};
-use crate::system::registry::{read_reg_dword, read_reg_qword, read_reg_sz};
+use crate::system::registry::{list_subkeys, read_reg_binary, read_reg_dword, read_reg_qword, read_reg_sz};
 use crate::system::wmi;
 
 const CPU_KEY: windows::core::PCWSTR = w!("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0");
@@ -326,26 +327,202 @@ fn disk_section(disks: &[HashMap<String, String>]) -> HardwareSection {
     }
 }
 
+/// 显示器详情：WmiMonitorID 型号 + EDID 尺寸。
+struct MonitorDetails {
+    vendor_cn: String,
+    model: String,
+    code: String,
+    inches: String,
+    manufactured: String,
+}
+
 fn display_section() -> HardwareSection {
     let (width, height) = screen_size();
     let refresh = screen_refresh_rate();
+    let monitor = monitor_details();
+
+    let name = monitor
+        .as_ref()
+        .map(|m| format!("{} {}", m.vendor_cn, m.model).trim().to_string())
+        .unwrap_or_else(|| "—".to_string());
+
+    let items = vec![
+        item("显示器名称", name),
+        item(
+            "厂商",
+            monitor
+                .as_ref()
+                .map(|m| m.vendor_cn.clone())
+                .unwrap_or_else(|| "—".to_string()),
+        ),
+        item(
+            "代号",
+            monitor
+                .as_ref()
+                .map(|m| m.code.clone())
+                .unwrap_or_else(|| "—".to_string()),
+        ),
+        item(
+            "尺寸",
+            monitor
+                .as_ref()
+                .map(|m| m.inches.clone())
+                .unwrap_or_else(|| "—".to_string()),
+        ),
+        item("屏幕比例", aspect_ratio(width, height)),
+        item("颜色位数", "32 位真彩色"),
+        item(
+            "刷新频率",
+            if refresh > 0 {
+                format!("{} Hz", refresh)
+            } else {
+                "—".to_string()
+            },
+        ),
+        item("当前分辨率", format!("{} × {}", width, height)),
+        item(
+            "制造日期",
+            monitor
+                .as_ref()
+                .map(|m| m.manufactured.clone())
+                .unwrap_or_else(|| "—".to_string()),
+        ),
+    ];
 
     HardwareSection {
         title: "显示器".to_string(),
-        summary: format!("{} × {}", width, height),
-        items: vec![
-            item("当前分辨率", format!("{} × {}", width, height)),
-            item(
-                "刷新频率",
-                if refresh > 0 {
-                    format!("{} Hz", refresh)
-                } else {
-                    "—".to_string()
-                },
-            ),
-            item("颜色位数", "32 位真彩色"),
-        ],
+        summary: format!("{} × {} · {} Hz", width, height, refresh),
+        items,
     }
+}
+
+/// 从 root\WMI 取型号、注册表 EDID 取尺寸与制造日期。
+fn monitor_details() -> Option<MonitorDetails> {
+    let rows = wmi::query_ns(
+        "ROOT\\WMI",
+        "SELECT ManufacturerName, UserFriendlyName, YearOfManufacture, WeekOfManufacture FROM WmiMonitorID",
+        &[
+            "ManufacturerName",
+            "UserFriendlyName",
+            "YearOfManufacture",
+            "WeekOfManufacture",
+        ],
+    )
+    .ok()?;
+
+    // 可能返回多条（含虚拟显示器），取厂商与型号都非空的那条。
+    let row = rows.iter().find(|row| {
+        !pick(row, "ManufacturerName").trim().is_empty()
+            && !pick(row, "UserFriendlyName").trim().is_empty()
+    })?;
+    let vendor_code = pick(row, "ManufacturerName");
+    let model = pick(row, "UserFriendlyName");
+    let year: u32 = pick(row, "YearOfManufacture").parse().unwrap_or(0);
+    let week: u32 = pick(row, "WeekOfManufacture").parse().unwrap_or(0);
+
+    let edid = edid_display_info();
+
+    Some(MonitorDetails {
+        vendor_cn: monitor_vendor_name(&vendor_code),
+        model,
+        code: edid
+            .as_ref()
+            .map(|(code, _, _)| code.clone())
+            .unwrap_or_else(|| vendor_code.clone()),
+        inches: edid
+            .as_ref()
+            .map(|(_, inches, _)| inches.clone())
+            .unwrap_or_else(|| "—".to_string()),
+        manufactured: if year > 0 && week > 0 {
+            let month = ((week as f64 / 4.33).ceil() as u32).clamp(1, 12);
+            format!("{}/{}", year, month)
+        } else {
+            "—".to_string()
+        },
+    })
+}
+
+/// 枚举注册表 DISPLAY 键，读 EDID 二进制，取代号与对角线英寸。
+fn edid_display_info() -> Option<(String, String, String)> {
+    const DISPLAY_ROOT: &str = "SYSTEM\\CurrentControlSet\\Enum\\DISPLAY";
+    let root_wide = wide_from(DISPLAY_ROOT);
+    let monitor_ids =
+        list_subkeys(HKEY_LOCAL_MACHINE, PCWSTR(root_wide.as_ptr())).ok()?;
+
+    for id in monitor_ids {
+        let id_path = format!("{}\\{}", DISPLAY_ROOT, id);
+        let id_wide = wide_from(&id_path);
+        let instances =
+            list_subkeys(HKEY_LOCAL_MACHINE, PCWSTR(id_wide.as_ptr())).ok()?;
+
+        for instance in instances {
+            let params_path = format!("{}\\{}\\Device Parameters", id_path, instance);
+            let params_wide = wide_from(&params_path);
+            // 部分实例（如虚拟显示器）没有 EDID，跳过继续找。
+            let edid = match read_reg_binary(
+                HKEY_LOCAL_MACHINE,
+                PCWSTR(params_wide.as_ptr()),
+                w!("EDID"),
+            ) {
+                Ok(bytes) => bytes,
+                Err(_) => continue,
+            };
+
+            if edid.len() >= 128 && edid[18] == 1 {
+                let w_cm = edid[21] as f64;
+                let h_cm = edid[22] as f64;
+                if w_cm > 0.0 && h_cm > 0.0 {
+                    let inches = (w_cm * w_cm + h_cm * h_cm).sqrt() / 2.54;
+                    let year = 1990 + edid[17] as u32;
+                    let week = edid[16] as u32;
+                    let month = ((week as f64 / 4.33).ceil() as u32).clamp(1, 12);
+                    return Some((
+                        id,
+                        format!("{:.1} 英寸", inches),
+                        format!("{}/{}", year, month),
+                    ));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn wide_from(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn monitor_vendor_name(code: &str) -> String {
+    match code.to_uppercase().as_str() {
+        "AOC" => "冠捷".to_string(),
+        "SAM" => "三星".to_string(),
+        "DEL" => "戴尔".to_string(),
+        "HPN" => "惠普".to_string(),
+        "LEN" => "联想".to_string(),
+        "GSM" => "LG".to_string(),
+        "BNQ" => "明基".to_string(),
+        "PHL" => "飞利浦".to_string(),
+        "ACR" => "宏碁".to_string(),
+        "HKC" => "惠科".to_string(),
+        _ => code.to_string(),
+    }
+}
+
+fn aspect_ratio(width: i32, height: i32) -> String {
+    if width <= 0 || height <= 0 {
+        return "—".to_string();
+    }
+    let gcd = gcd(width, height);
+    format!("{}:{}", width / gcd, height / gcd)
+}
+
+fn gcd(mut a: i32, mut b: i32) -> i32 {
+    while b != 0 {
+        let t = b;
+        b = a % b;
+        a = t;
+    }
+    a
 }
 
 fn other_section(
