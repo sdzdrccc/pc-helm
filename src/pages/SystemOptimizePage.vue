@@ -43,6 +43,8 @@ const elevated = ref(true);
 const busy = ref("");
 const error = ref("");
 const notice = ref("");
+/// 被系统独占保护、无法通过注册表修改的项。
+const protectedTitle = ref("");
 
 /// 有开关改动需要重启资源管理器。
 const needsExplorer = ref(false);
@@ -137,21 +139,36 @@ async function toggleTweak(item: TweakItem) {
   error.value = "";
   notice.value = "";
   try {
-    const elevated = await invoke<boolean>("set_tweak", {
-      id: item.id,
-      optimize: !item.optimized,
-    });
+    const outcome = await invoke<"direct" | "elevated" | "systemProtected">(
+      "set_tweak",
+      { id: item.id, optimize: !item.optimized },
+    );
+    protectedTitle.value = "";
     await loadAll();
+
+    if (outcome === "systemProtected") {
+      protectedTitle.value = item.title;
+      return;
+    }
     if (item.needsExplorer) {
       needsExplorer.value = true;
     }
-    if (elevated) {
-      notice.value = `「${item.title}」的注册表键被系统保护，已通过管理员权限写入。`;
+    if (outcome === "elevated") {
+      notice.value = `「${item.title}」已通过管理员权限写入。`;
     }
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
   } finally {
     busy.value = "";
+  }
+}
+
+/// 打开任务栏设置页，用于系统保护项的手动调整。
+async function openTaskbarSettings() {
+  try {
+    await invoke("open_settings_page", { uri: "ms-settings:taskbar" });
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : String(e);
   }
 }
 
@@ -207,6 +224,25 @@ onMounted(loadAll);
           当前以普通权限运行，暂停更新、安全中心、任务栏开关会因权限不足失败。
           请关闭程序后右键「以管理员身份运行」，或在弹窗里允许提权。
         </span>
+      </div>
+
+      <div
+        v-if="protectedTitle"
+        class="outline-warning mb-4 space-y-2 border p-3 text-xs"
+      >
+        <div class="flex items-start gap-2">
+          <AlertTriangle :size="13" class="mt-0.5 shrink-0" />
+          <span>
+            「{{ protectedTitle }}」被系统独占保护。Win11 25H2 起，UAC 开启时
+            任务栏相关设置在注册表层不允许第三方写入（管理员权限也不行），
+            必须在任务栏设置里手动调整。
+          </span>
+        </div>
+        <div class="pl-5">
+          <UiButton variant="ghost" @click="openTaskbarSettings">
+            打开任务栏设置
+          </UiButton>
+        </div>
       </div>
 
       <div v-if="loading" class="text-sm text-fg-muted">读取中…</div>

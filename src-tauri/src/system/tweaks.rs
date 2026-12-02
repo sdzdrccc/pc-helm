@@ -240,13 +240,22 @@ pub fn list() -> TweakState {
 
 /// 设置某个开关。
 ///
-/// `optimize` 为 true 时写入优化值，false 时写回系统默认值。
-/// 返回是否使用了提权（true 表示普通权限被拒、走了 UAC）。
+/// 写入结果的来源。
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum WriteOutcome {
+    /// 普通权限直接写入成功。
+    Direct,
+    /// 普通权限被拒，改用管理员权限写入成功。
+    Elevated,
+    /// 已是管理员仍被拒 —— 系统独占保护，只能走设置界面。
+    SystemProtected,
+}
+
+/// 设置某个开关。
 ///
-/// 为什么需要提权：`Search` 与 `Explorer\Advanced` 两个键在部分系统上
-/// 所有者是 SYSTEM，ACL 只给 Administrators 组写权限。普通进程以中等完整性
-/// 运行时，Administrators 组处于 deny-only 状态，直接写会报「拒绝访问」。
-pub fn set(id: &str, optimize: bool) -> Result<bool, String> {
+/// `optimize` 为 true 时写入优化值，false 时写回系统默认值。
+pub fn set(id: &str, optimize: bool) -> Result<WriteOutcome, String> {
     let def = TWEAKS
         .iter()
         .find(|d| d.id == id)
@@ -257,6 +266,11 @@ pub fn set(id: &str, optimize: bool) -> Result<bool, String> {
     } else {
         def.default_value
     };
+
+    let elevated_now = super::elevation::is_elevated();
+    super::debug_log::log(&format!(
+        "tweak set: id={id} target={target} 当前管理员={elevated_now}"
+    ));
 
     // 先走普通写入：大多数键（内容投放、视觉效果等）根本不需要提权。
     let subkey = HSTRING::from(def.subkey);
@@ -269,11 +283,40 @@ pub fn set(id: &str, optimize: bool) -> Result<bool, String> {
     );
 
     if direct.is_ok() {
-        return Ok(false);
+        super::debug_log::log(&format!("tweak set: {id} 直接写入成功"));
+        return Ok(WriteOutcome::Direct);
     }
 
-    // 被拒时提权重试：一次 UAC 完成单值写入。
-    elevated_write(def, target).map(|()| true)
+    let code = direct
+        .as_ref()
+        .err()
+        .map(|e| e.code().0)
+        .unwrap_or_default();
+    super::debug_log::log(&format!(
+        "tweak set: {id} 直接写入失败（{code:#010X}），管理员={elevated_now}"
+    ));
+
+    // 已经是管理员还写不进 —— 这不是权限问题，是系统独占。
+    // Win11 25H2 起，UAC 开启时任务栏相关设置被系统组件持有，
+    // 第三方（含 NSudo 提权）都无法写入，只能走设置界面。
+    if elevated_now {
+        super::debug_log::log(&format!("tweak set: {id} 判定为系统独占保护"));
+        return Ok(WriteOutcome::SystemProtected);
+    }
+
+    // 非管理员：尝试提权写入。
+    match elevated_write(def, target) {
+        Ok(()) => Ok(WriteOutcome::Elevated),
+        Err(e) => {
+            super::debug_log::log(&format!("tweak set: {id} 提权写入失败：{e}"));
+            // 提权后仍报拒绝访问，同样说明是系统独占。
+            if e.contains("拒绝访问") {
+                Ok(WriteOutcome::SystemProtected)
+            } else {
+                Err(e)
+            }
+        }
+    }
 }
 
 /// 通过临时 .reg 文件 + 提权导入写入单个值。

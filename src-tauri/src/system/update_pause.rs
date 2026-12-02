@@ -179,11 +179,32 @@ fn from_days(mut days: i64) -> (i64, i64, i64) {
 /// 通过 `.reg` 文件导入注册表。
 ///
 /// 应用以管理员身份运行（见 `system::elevation`），这里直接同步执行导入。
-/// 早先的实现绕了一层「提权启动子进程再等退出码」，那条链路在部分机器上
-/// 即使系统允许静默提升也会失败，而且错误被层层包装、很难定位。
+///
+/// `.reg` 必须按 **UTF-16 LE + BOM** 写入：Windows 只认 ANSI 与 Unicode 两种格式，
+/// 用 UTF-8 写虽然纯 ASCII 时字节相同，但只要内容里出现非 ASCII（比如将来的中文
+/// 键名或注释）就会被 regedit 拒绝，而且报错信息含糊。统一走 Unicode 最稳。
 pub fn apply_reg(content: &str) -> Result<(), String> {
+    use std::io::Write;
+
     let path = std::env::temp_dir().join("pc-helm-regedit.reg");
-    std::fs::write(&path, content).map_err(|e| format!("写入临时文件失败：{e}"))?;
+
+    let mut file =
+        std::fs::File::create(&path).map_err(|e| format!("创建临时文件失败：{e}"))?;
+    // UTF-16 LE BOM
+    file.write_all(&[0xFF, 0xFE])
+        .map_err(|e| format!("写入 BOM 失败：{e}"))?;
+    for unit in content.encode_utf16() {
+        file.write_all(&unit.to_le_bytes())
+            .map_err(|e| format!("写入内容失败：{e}"))?;
+    }
+    file.flush().ok();
+    drop(file);
+
+    super::debug_log::log(&format!(
+        "apply_reg: 临时文件 {}，内容 {} 字符",
+        path.display(),
+        content.chars().count()
+    ));
 
     let output = std::process::Command::new("reg.exe")
         .arg("import")
@@ -191,14 +212,28 @@ pub fn apply_reg(content: &str) -> Result<(), String> {
         .output()
         .map_err(|e| format!("调用 reg.exe 失败：{e}"))?;
 
+    let stdout = super::debug_log::decode_oem(&output.stdout);
+    let stderr = super::debug_log::decode_oem(&output.stderr);
+
+    super::debug_log::log(&format!(
+        "apply_reg: 退出码 {:?}，stdout={}，stderr={}",
+        output.status.code(),
+        stdout.trim(),
+        stderr.trim()
+    ));
+
     let _ = std::fs::remove_file(&path);
 
     if output.status.success() {
         return Ok(());
     }
 
-    let err = String::from_utf8_lossy(&output.stderr);
-    let msg = err.trim();
+    let msg = if stderr.trim().is_empty() {
+        stdout.trim().to_string()
+    } else {
+        stderr.trim().to_string()
+    };
+
     if msg.contains("拒绝访问") || msg.to_lowercase().contains("access is denied") {
         return Err("拒绝访问：需要管理员权限，请以管理员身份重新启动本程序。".to_string());
     }
