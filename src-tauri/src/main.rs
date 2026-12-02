@@ -1,27 +1,21 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    // 以管理员运行：读全盘、写受保护注册表键、操作 Defender 都需要它。
-    // 用户拒绝时降级为普通权限，受限功能会给出明确提示而不是静默失败。
+    // 提权辅助进程：同一个 exe，带参数时只执行特权操作然后退出，
+    // 绝不初始化界面。必须在 Tauri 启动前拦截，否则会弹出窗口。
     #[cfg(windows)]
-    {
-        // 启动即记录权限状态，权限问题最难在用户机器上复现。
-        pc_helm_lib::system::debug_log::log(&format!(
-            "启动：管理员={}，参数={:?}",
-            pc_helm_lib::system::elevation::is_elevated(),
-            std::env::args().collect::<Vec<_>>()
-        ));
-
-        // 调试时可用 PC_HELM_NO_ELEVATE=1 跳过自提权，避免 dev 模式反复重启。
-        let skip = std::env::var("PC_HELM_NO_ELEVATE").is_ok_and(|v| v == "1");
-        if !skip
-            && !pc_helm_lib::system::elevation::is_elevated()
-            && pc_helm_lib::system::elevation::relaunch_elevated()
-        {
-            // 提权实例已接手，当前进程退出，避免出现两个窗口。
-            return;
-        }
+    if let Some(code) = pc_helm_lib::system::helper::run_if_helper() {
+        std::process::exit(code);
     }
+
+    // 顺带清理上次残留的请求/响应文件。
+    pc_helm_lib::system::helper::sweep_stale();
+
+    pc_helm_lib::system::debug_log::log(&format!(
+        "主界面启动：管理员={}，参数={:?}",
+        pc_helm_lib::system::elevation::is_elevated(),
+        std::env::args().collect::<Vec<_>>()
+    ));
 
     pc_helm_lib::run();
 }

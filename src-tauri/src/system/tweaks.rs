@@ -43,6 +43,9 @@ struct TweakDef {
     default_value: u32,
     /// 是否要重启资源管理器才生效。
     needs_explorer: bool,
+    /// 系统 build 达到此值时，该项改由系统接管、第三方写不进。
+    /// `None` 表示不受版本限制。
+    max_build: Option<u32>,
 }
 
 /// 全部开关。顺序即界面顺序。
@@ -58,6 +61,7 @@ const TWEAKS: &[TweakDef] = &[
         optimized: 0,
         default_value: 1,
         needs_explorer: true,
+        max_build: Some(26_100),
     },
     TweakDef {
         id: "taskbar-taskview",
@@ -69,6 +73,7 @@ const TWEAKS: &[TweakDef] = &[
         optimized: 0,
         default_value: 1,
         needs_explorer: true,
+        max_build: Some(26_100),
     },
     TweakDef {
         id: "taskbar-widgets",
@@ -80,6 +85,7 @@ const TWEAKS: &[TweakDef] = &[
         optimized: 0,
         default_value: 1,
         needs_explorer: true,
+        max_build: Some(26_100),
     },
     // ── 锁屏 ──
     TweakDef {
@@ -92,6 +98,7 @@ const TWEAKS: &[TweakDef] = &[
         optimized: 0,
         default_value: 1,
         needs_explorer: false,
+        max_build: None,
     },
     TweakDef {
         id: "lockscreen-tips",
@@ -103,6 +110,7 @@ const TWEAKS: &[TweakDef] = &[
         optimized: 0,
         default_value: 1,
         needs_explorer: false,
+        max_build: None,
     },
     // ── 开始菜单 ──
     TweakDef {
@@ -115,6 +123,7 @@ const TWEAKS: &[TweakDef] = &[
         optimized: 0,
         default_value: 1,
         needs_explorer: false,
+        max_build: None,
     },
     TweakDef {
         id: "start-suggestions",
@@ -126,6 +135,7 @@ const TWEAKS: &[TweakDef] = &[
         optimized: 0,
         default_value: 1,
         needs_explorer: false,
+        max_build: None,
     },
     // ── 通知与隐私 ──
     TweakDef {
@@ -138,6 +148,7 @@ const TWEAKS: &[TweakDef] = &[
         optimized: 0,
         default_value: 1,
         needs_explorer: false,
+        max_build: None,
     },
     TweakDef {
         id: "notification-suggestions",
@@ -149,6 +160,7 @@ const TWEAKS: &[TweakDef] = &[
         optimized: 0,
         default_value: 1,
         needs_explorer: false,
+        max_build: None,
     },
     TweakDef {
         id: "privacy-ad-id",
@@ -160,6 +172,7 @@ const TWEAKS: &[TweakDef] = &[
         optimized: 0,
         default_value: 1,
         needs_explorer: false,
+        max_build: None,
     },
     // ── 外观与桌面 ──
     TweakDef {
@@ -172,6 +185,7 @@ const TWEAKS: &[TweakDef] = &[
         optimized: 2,
         default_value: 0,
         needs_explorer: false,
+        max_build: None,
     },
     TweakDef {
         id: "delete-confirm",
@@ -183,6 +197,7 @@ const TWEAKS: &[TweakDef] = &[
         optimized: 1,
         default_value: 0,
         needs_explorer: false,
+        max_build: None,
     },
     TweakDef {
         id: "desktop-computer",
@@ -194,6 +209,7 @@ const TWEAKS: &[TweakDef] = &[
         optimized: 0,
         default_value: 1,
         needs_explorer: true,
+        max_build: None,
     },
 ];
 
@@ -209,6 +225,8 @@ pub struct TweakItem {
     pub optimized: bool,
     /// 是否需要重启资源管理器才生效。
     pub needs_explorer: bool,
+    /// 当前系统版本下该项是否已被系统接管（写不进，只能去设置里改）。
+    pub blocked: bool,
 }
 
 /// 一个开关的完整快照。
@@ -220,6 +238,7 @@ pub struct TweakState {
 
 /// 读取全部开关的当前状态。
 pub fn list() -> TweakState {
+    let build = current_build();
     let items = TWEAKS
         .iter()
         .map(|def| {
@@ -231,11 +250,27 @@ pub fn list() -> TweakState {
                 detail: def.detail.to_string(),
                 optimized: current == def.optimized,
                 needs_explorer: def.needs_explorer,
+                blocked: def.max_build.is_some_and(|max| build >= max),
             }
         })
         .collect();
 
     TweakState { items }
+}
+
+/// 当前系统 build 号。读不到返回 0（视为旧系统，不拦）。
+fn current_build() -> u32 {
+    use windows::core::w;
+    use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+
+    crate::system::registry::read_reg_sz(
+        HKEY_LOCAL_MACHINE,
+        w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"),
+        w!("CurrentBuild"),
+    )
+    .ok()
+    .and_then(|text| text.trim().parse().ok())
+    .unwrap_or(0)
 }
 
 /// 设置某个开关。
@@ -244,18 +279,18 @@ pub fn list() -> TweakState {
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum WriteOutcome {
-    /// 普通权限直接写入成功。
+    /// 当前权限下直接写入成功。
     Direct,
-    /// 普通权限被拒，改用管理员权限写入成功。
+    /// 普通权限写不进，交给管理员辅助进程后成功。
     Elevated,
     /// 已是管理员仍被拒 —— 系统独占保护，只能走设置界面。
     SystemProtected,
 }
 
-/// 设置某个开关。
+/// 只做一次直接写入，不涉及提权。
 ///
-/// `optimize` 为 true 时写入优化值，false 时写回系统默认值。
-pub fn set(id: &str, optimize: bool) -> Result<WriteOutcome, String> {
+/// 大多数键（内容投放、视觉效果等）在普通权限下就能写。
+pub fn try_direct(id: &str, optimize: bool) -> Result<(), String> {
     let def = TWEAKS
         .iter()
         .find(|d| d.id == id)
@@ -267,75 +302,36 @@ pub fn set(id: &str, optimize: bool) -> Result<WriteOutcome, String> {
         def.default_value
     };
 
-    let elevated_now = super::elevation::is_elevated();
-    super::debug_log::log(&format!(
-        "tweak set: id={id} target={target} 当前管理员={elevated_now}"
-    ));
-
-    // 先走普通写入：大多数键（内容投放、视觉效果等）根本不需要提权。
     let subkey = HSTRING::from(def.subkey);
     let value = HSTRING::from(def.value);
-    let direct = write_reg_dword(
+    write_reg_dword(
         HKEY_CURRENT_USER,
         PCWSTR(subkey.as_ptr()),
         PCWSTR(value.as_ptr()),
         target,
-    );
+    )
+    .map_err(|e| format!("写入注册表失败（{}）：{e}", def.title))
+}
 
-    if direct.is_ok() {
-        super::debug_log::log(&format!("tweak set: {id} 直接写入成功"));
-        return Ok(WriteOutcome::Direct);
+/// 在**已具备管理员权限**的辅助进程里执行设置。
+///
+/// 写不进去就是系统独占保护 —— Win11 25H2 起，UAC 开启时任务栏相关值
+/// 被系统组件持有，管理员也改不了。
+pub fn apply_elevated(id: &str, optimize: bool) -> Result<WriteOutcome, String> {
+    // 未知 id 必须报错，不能混进「系统保护」——那是两种完全不同的失败。
+    if !TWEAKS.iter().any(|d| d.id == id) {
+        return Err(format!("未知的开关：{id}"));
     }
 
-    let code = direct
-        .as_ref()
-        .err()
-        .map(|e| e.code().0)
-        .unwrap_or_default();
-    super::debug_log::log(&format!(
-        "tweak set: {id} 直接写入失败（{code:#010X}），管理员={elevated_now}"
-    ));
-
-    // 已经是管理员还写不进 —— 这不是权限问题，是系统独占。
-    // Win11 25H2 起，UAC 开启时任务栏相关设置被系统组件持有，
-    // 第三方（含 NSudo 提权）都无法写入，只能走设置界面。
-    if elevated_now {
-        super::debug_log::log(&format!("tweak set: {id} 判定为系统独占保护"));
-        return Ok(WriteOutcome::SystemProtected);
-    }
-
-    // 非管理员：尝试提权写入。
-    match elevated_write(def, target) {
-        Ok(()) => Ok(WriteOutcome::Elevated),
+    match try_direct(id, optimize) {
+        Ok(()) => Ok(WriteOutcome::Direct),
         Err(e) => {
-            super::debug_log::log(&format!("tweak set: {id} 提权写入失败：{e}"));
-            // 提权后仍报拒绝访问，同样说明是系统独占。
-            if e.contains("拒绝访问") {
-                Ok(WriteOutcome::SystemProtected)
-            } else {
-                Err(e)
-            }
+            super::debug_log::log(&format!(
+                "apply_elevated: {id} 在管理员权限下仍失败：{e}"
+            ));
+            Ok(WriteOutcome::SystemProtected)
         }
     }
-}
-
-/// 通过临时 .reg 文件 + 提权导入写入单个值。
-fn elevated_write(def: &TweakDef, target: u32) -> Result<(), String> {
-    let body = build_elevated_reg(def, target);
-
-    super::update_pause::apply_reg(&body)
-        .map_err(|e| format!("写入被系统拒绝，提权也未成功（{}）：{e}", def.title))
-}
-
-/// 生成单值写入的 .reg 内容。
-///
-/// `HKEY_CURRENT_USER` 在 UAC 提权后仍指向同一用户
-/// （提权只提升完整性级别，不切换账户），所以这里用 HKCU 是安全的。
-fn build_elevated_reg(def: &TweakDef, target: u32) -> String {
-    format!(
-        "Windows Registry Editor Version 5.00\r\n\r\n[HKEY_CURRENT_USER\\{}]\r\n\"{}\"=dword:{:08x}\r\n",
-        def.subkey, def.value, target
-    )
 }
 
 /// 读当前值，读不到就用默认值。
@@ -394,34 +390,52 @@ mod tests {
 
     #[test]
     fn unknown_id_is_rejected() {
-        assert!(set("no-such-tweak", true).is_err());
+        assert!(try_direct("no-such-tweak", true).is_err());
+        assert!(apply_elevated("no-such-tweak", true).is_err());
     }
 
     #[test]
-    fn elevated_reg_is_well_formed() {
-        // 这两个键在本机被系统保护，只能提权写；同时它们最容易被写错格式。
-        for id in ["taskbar-search", "taskbar-widgets"] {
+    fn taskbar_tweaks_declare_build_limit() {
+        // 任务栏三值在 Win11 24H2（build 26100）起被系统接管。
+        for id in ["taskbar-search", "taskbar-taskview", "taskbar-widgets"] {
             let def = TWEAKS.iter().find(|d| d.id == id).unwrap();
-            let reg = build_elevated_reg(def, def.optimized);
+            assert_eq!(def.max_build, Some(26_100), "{id} 应声明版本门限");
+        }
+    }
 
-            assert!(
-                reg.starts_with("Windows Registry Editor Version 5.00\r\n\r\n"),
-                "{id} 缺文件头"
-            );
-            assert!(
-                reg.contains(&format!("[HKEY_CURRENT_USER\\{}]", def.subkey)),
-                "{id} 键路径不对：{reg}"
-            );
-            assert!(
-                reg.contains(&format!("\"{}\"=dword:{:08x}", def.value, def.optimized)),
-                "{id} 值行不对：{reg}"
-            );
-            // .reg 必须是 CRLF，否则 regedit 会解析失败。
-            assert_eq!(
-                reg.matches("\r\n").count(),
-                4,
-                "{id} 换行数不对：{reg}"
-            );
+    #[test]
+    fn current_build_is_readable() {
+        let build = current_build();
+        assert!(build > 10_000, "build 号看起来不对：{build}");
+    }
+
+    #[test]
+    fn blocked_agrees_with_build_and_limit() {
+        let build = current_build();
+        for item in &list().items {
+            let def = TWEAKS.iter().find(|d| d.id == item.id).unwrap();
+            if let Some(max) = def.max_build {
+                assert_eq!(
+                    item.blocked,
+                    build >= max,
+                    "{} 的 blocked 与版本门限不一致（build={build}, max={max}）",
+                    item.id
+                );
+            } else {
+                assert!(!item.blocked, "{} 没有门限却被标记为 blocked", item.id);
+            }
+        }
+    }
+
+    #[test]
+    fn write_outcome_serializes_camel_case() {
+        for (outcome, expected) in [
+            (WriteOutcome::Direct, "direct"),
+            (WriteOutcome::Elevated, "elevated"),
+            (WriteOutcome::SystemProtected, "systemProtected"),
+        ] {
+            let json = serde_json::to_string(&outcome).unwrap();
+            assert_eq!(json, format!("\"{expected}\""));
         }
     }
 

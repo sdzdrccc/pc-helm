@@ -7,9 +7,22 @@
 
 use crate::models::OptimizeReport;
 use crate::system::defender::{self, DefenderStatus};
+use crate::system::elevation;
+use crate::system::helper::{self, HelperOp};
 use crate::system::optimize;
-use crate::system::tweaks::{self, TweakState};
+use crate::system::tweaks::{self, TweakState, WriteOutcome};
 use crate::system::update_pause::{self, UpdatePauseStatus};
+
+/// 需要特权的操作：当前已是管理员就直接做，否则交给辅助进程。
+fn with_privilege(
+    op_direct: impl FnOnce() -> Result<Option<String>, String>,
+    op: HelperOp,
+) -> Result<Option<String>, String> {
+    if elevation::is_elevated() {
+        return op_direct();
+    }
+    helper::call(op)
+}
 
 /// 执行系统检查。只读。
 #[tauri::command]
@@ -46,13 +59,21 @@ pub fn get_update_pause() -> UpdatePauseStatus {
 /// 暂停更新一年。
 #[tauri::command]
 pub fn pause_update_one_year() -> Result<(), String> {
-    update_pause::pause(1)
+    with_privilege(
+        || update_pause::pause(1).map(|()| None),
+        HelperOp::PauseUpdate { years: 1 },
+    )
+    .map(|_| ())
 }
 
 /// 恢复更新。
 #[tauri::command]
 pub fn resume_update() -> Result<(), String> {
-    update_pause::resume()
+    with_privilege(
+        || update_pause::resume().map(|()| None),
+        HelperOp::ResumeUpdate,
+    )
+    .map(|_| ())
 }
 
 // ── 安全中心 ──
@@ -66,7 +87,11 @@ pub fn get_defender_status() -> DefenderStatus {
 /// 开关实时保护。
 #[tauri::command]
 pub fn set_defender_realtime(enable: bool) -> Result<(), String> {
-    defender::set_realtime(enable)
+    with_privilege(
+        || defender::set_realtime(enable).map(|()| None),
+        HelperOp::SetDefenderRealtime { enable },
+    )
+    .map(|_| ())
 }
 
 // ── 调优开关 ──
@@ -78,12 +103,28 @@ pub fn list_tweaks() -> TweakState {
 }
 
 /// 设置某个调优开关。
+///
+/// 顺序：先直接写（多数键普通权限就行）→ 失败且已是管理员则判定系统保护
+/// → 否则交给辅助进程提权执行。
 #[tauri::command]
-pub fn set_tweak(
-    id: String,
-    optimize: bool,
-) -> Result<crate::system::tweaks::WriteOutcome, String> {
-    tweaks::set(&id, optimize)
+pub fn set_tweak(id: String, optimize: bool) -> Result<WriteOutcome, String> {
+    if tweaks::try_direct(&id, optimize).is_ok() {
+        return Ok(WriteOutcome::Direct);
+    }
+
+    if elevation::is_elevated() {
+        return Ok(WriteOutcome::SystemProtected);
+    }
+
+    let detail = helper::call(HelperOp::SetTweak {
+        id: id.clone(),
+        optimize,
+    })?;
+
+    match detail.as_deref() {
+        Some("SystemProtected") => Ok(WriteOutcome::SystemProtected),
+        _ => Ok(WriteOutcome::Elevated),
+    }
 }
 
 /// 当前是否具备管理员权限。

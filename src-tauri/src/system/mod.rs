@@ -5,6 +5,7 @@ pub mod device;
 pub mod disk;
 pub mod elevation;
 pub mod hardware;
+pub mod helper;
 pub mod optimize;
 pub mod plan;
 pub mod registry;

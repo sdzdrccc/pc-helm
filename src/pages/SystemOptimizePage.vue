@@ -9,6 +9,8 @@ import {
   Square,
   SquareCheck,
   TimerOff,
+  ToggleLeft,
+  ToggleRight,
 } from "@lucide/vue";
 import UiButton from "../components/ui/UiButton.vue";
 import UiTag from "../components/ui/UiTag.vue";
@@ -33,13 +35,13 @@ interface TweakItem {
   detail: string;
   optimized: boolean;
   needsExplorer: boolean;
+  blocked: boolean;
 }
 
 const pause = ref<UpdatePauseStatus | null>(null);
 const defender = ref<DefenderStatus | null>(null);
 const tweaks = ref<TweakItem[]>([]);
 const loading = ref(true);
-const elevated = ref(true);
 const busy = ref("");
 const error = ref("");
 const notice = ref("");
@@ -77,14 +79,11 @@ async function loadAll() {
   loading.value = true;
   error.value = "";
   try {
-    const [pauseResult, defenderResult, tweakResult, elevatedResult] =
-      await Promise.all([
-        invoke<UpdatePauseStatus>("get_update_pause"),
-        invoke<DefenderStatus>("get_defender_status"),
-        invoke<{ items: TweakItem[] }>("list_tweaks"),
-        invoke<boolean>("is_elevated"),
-      ]);
-    elevated.value = elevatedResult;
+    const [pauseResult, defenderResult, tweakResult] = await Promise.all([
+      invoke<UpdatePauseStatus>("get_update_pause"),
+      invoke<DefenderStatus>("get_defender_status"),
+      invoke<{ items: TweakItem[] }>("list_tweaks"),
+    ]);
     pause.value = pauseResult;
     defender.value = defenderResult;
     tweaks.value = tweakResult.items;
@@ -221,17 +220,6 @@ onMounted(loadAll);
       <div v-if="notice" class="mb-4 flex items-start gap-2 border border-border p-3 text-xs">
         <Check :size="13" class="mt-0.5 shrink-0" />
         <span>{{ notice }}</span>
-      </div>
-
-      <div
-        v-if="!elevated"
-        class="outline-warning mb-4 flex items-start gap-2 border p-3 text-xs"
-      >
-        <AlertTriangle :size="13" class="mt-0.5 shrink-0" />
-        <span>
-          当前以普通权限运行，暂停更新、安全中心、任务栏开关会因权限不足失败。
-          请关闭程序后右键「以管理员身份运行」，或在弹窗里允许提权。
-        </span>
       </div>
 
       <div
@@ -406,12 +394,19 @@ onMounted(loadAll);
             </span>
           </div>
 
-          <button
+          <div
             v-for="item in items"
             :key="item.id"
-            class="focus-hard flex w-full items-start gap-3 border-b border-border px-3 py-2.5 text-left transition-colors duration-100 last:border-b-0 hover:bg-surface"
-            :disabled="busy === item.id"
-            @click="toggleTweak(item)"
+            class="flex items-start gap-3 border-b border-border px-3 py-2.5 last:border-b-0"
+            :class="
+              item.blocked
+                ? ''
+                : 'cursor-pointer transition-colors duration-100 hover:bg-surface'
+            "
+            role="button"
+            :tabindex="item.blocked ? -1 : 0"
+            @click="!item.blocked && toggleTweak(item)"
+            @keydown.enter="!item.blocked && toggleTweak(item)"
           >
             <component
               :is="item.optimized ? SquareCheck : Square"
@@ -421,20 +416,40 @@ onMounted(loadAll);
             />
             <span class="min-w-0 flex-1">
               <span class="block text-xs font-medium">{{ item.title }}</span>
-              <span class="mt-0.5 block text-xs text-fg-muted">{{ item.detail }}</span>
+              <span class="mt-0.5 block text-xs text-fg-muted">
+                {{ item.blocked ? "当前系统版本已由系统接管，无法通过此工具修改。" : item.detail }}
+              </span>
             </span>
-            <span
-              v-if="item.needsExplorer"
-              class="shrink-0 text-[11px] text-fg-faint"
+
+            <!-- 被系统接管：直接给跳转，不让人白点 -->
+            <button
+              v-if="item.blocked"
+              class="focus-hard shrink-0 whitespace-nowrap text-[11px] underline"
+              @click.stop="openTaskbarSettings"
             >
-              需重启资源管理器
-            </span>
-          </button>
+              打开任务栏设置
+            </button>
+            <template v-else>
+              <span
+                v-if="item.needsExplorer"
+                class="shrink-0 text-[11px] text-fg-faint"
+              >
+                需重启资源管理器
+              </span>
+              <component
+                :is="item.optimized ? ToggleRight : ToggleLeft"
+                :size="16"
+                class="shrink-0"
+                :class="item.optimized ? 'text-fg' : 'text-fg-faint'"
+              />
+            </template>
+          </div>
         </div>
 
         <p class="mt-2 text-xs leading-relaxed text-fg-faint">
           这些开关改的是当前用户注册表，不改系统服务。
-          程序启动时会请求管理员权限；如果拒绝了，任务栏三项会因键被系统保护而失败。
+          主界面以普通权限运行；个别开关需要管理员时，会弹一次授权框，
+          由独立的辅助进程完成，主界面不会常驻高权限。
         </p>
         <p class="mt-1 text-xs leading-relaxed text-fg-faint">
           不做的项：禁用 Windows Search（搜索会明显变慢）、禁用 Edge 服务（WebView2 应用会受影响）、

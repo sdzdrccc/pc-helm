@@ -11,9 +11,6 @@ use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
 
 use crate::system::registry::read_reg_sz;
 
-/// 更新设置所在的注册表路径。
-const UX_SETTINGS: &str = "SOFTWARE\\Microsoft\\WindowsUpdate\\UX\\Settings";
-
 /// 暂停状态。
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
