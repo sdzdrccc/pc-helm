@@ -396,6 +396,11 @@ onMounted(loadSpec);
           </div>
         </div>
 
+        <p class="mb-4 text-xs text-fg-faint">
+          大小为快速统计的逻辑大小（递归前 8 层），用于判断目录量级；
+          精确的实际占用请看「磁盘占用」页。
+        </p>
+
         <!-- 违规 -->
         <div v-if="violations.length > 0" class="mb-6">
           <h2 class="mb-2 flex items-center gap-2 text-sm font-semibold">

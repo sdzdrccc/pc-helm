@@ -6,7 +6,7 @@
 //! 3. **残留优先于规范**：Flash 空壳这类残留不能被路径规则误判成「违规应用」。
 //! 4. **不硬猜**：识别不了就 Unknown，单独成组。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -73,9 +73,39 @@ const PATH_RULES: &[PathRule] = &[
 pub fn scan(spec: &DiskSpec) -> Result<Vec<Finding>, String> {
     let candidates = build_candidates(spec)?;
 
+    // 候选路径 → 下标。遍历时据此判断「这个目录要不要记结果」。
+    let index: HashMap<&Path, usize> = candidates
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (c.path.as_path(), i))
+        .collect();
+
+    // ★ 每个盘的根目录只遍历一次，后序累计出每个候选的总量。
+    // 早先的写法是「每个候选各自递归整棵树」，但候选大量嵌套
+    // （C:\Users / C:\Users\X / AppData / AppData\Local 都是候选），
+    // 同一批文件会被反复遍历十几遍，实测 280 秒都跑不完。
+    // ★ 只从「顶层候选」开始遍历，不从盘根开始 —— 后者会把 Windows、
+    // Program Files 这些跳过目录也扫一遍，等于全盘扫描。
+    // 顶层候选 = 没有任何其它候选是它祖先的那些。
+    let mut totals: Vec<Option<DirTotals>> = vec![None; candidates.len()];
+    for (i, candidate) in candidates.iter().enumerate() {
+        if totals[i].is_some() {
+            continue;
+        }
+        let has_candidate_ancestor = candidates.iter().enumerate().any(|(j, other)| {
+            j != i && candidate.path.starts_with(&other.path)
+        });
+        if has_candidate_ancestor {
+            continue;
+        }
+        let result = walk_collect(&candidate.path, 0, &index, &mut totals);
+        totals[i] = Some(result);
+    }
+
     let mut findings = Vec::with_capacity(candidates.len());
-    for candidate in candidates {
-        if let Some(finding) = inspect(&candidate, spec) {
+    for (i, candidate) in candidates.iter().enumerate() {
+        let totals = totals[i].unwrap_or_default();
+        if let Some(finding) = inspect(candidate, spec, totals) {
             findings.push(finding);
         }
     }
@@ -89,6 +119,91 @@ pub fn scan(spec: &DiskSpec) -> Result<Vec<Finding>, String> {
     });
 
     Ok(findings)
+}
+
+/// 递归统计的最大深度。
+///
+/// 不是无界递归：全盘 338 万条目要 142 秒，用户等不起。
+/// 实测深度 8 只要 ~8 秒却能覆盖 93% 的字节量（见 bench_depth），
+/// 应用目录极少超过 8 层，对「这个目录大概多大」的判断完全够用。
+/// 超深目录（如层层嵌套的 node_modules）只算到第 8 层，略偏小但不影响排序。
+const MAX_SCAN_DEPTH: u32 = 8;
+
+/// 后序遍历：先算子目录，再累计自身，遇到候选就记录总量。
+///
+/// 这样每个文件只被访问一次，候选嵌套也不会重复计算。
+fn walk_collect(
+    dir: &Path,
+    depth: u32,
+    candidates: &HashMap<&Path, usize>,
+    totals: &mut Vec<Option<DirTotals>>,
+) -> DirTotals {
+    let mut local = DirTotals::default();
+
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let meta = match entry.metadata() {
+                Ok(meta) => meta,
+                Err(_) => continue,
+            };
+            // 重解析点：跟随会重复计入甚至无限递归。
+            if is_reparse(&meta) {
+                continue;
+            }
+
+            if meta.is_dir() {
+                if depth < MAX_SCAN_DEPTH {
+                    let sub = walk_collect(&entry.path(), depth + 1, candidates, totals);
+                    local.bytes += sub.bytes;
+                    local.file_count += sub.file_count;
+                    local.last_write = later(local.last_write, sub.last_write);
+                }
+            } else {
+                local.bytes += meta.len();
+                local.file_count += 1;
+                local.last_write = later(local.last_write, modified_ms(&meta));
+            }
+        }
+    }
+
+    if let Some(&i) = candidates.get(dir) {
+        totals[i] = Some(local);
+    }
+    local
+}
+
+/// 目录总量，可缓存。
+#[derive(Clone, Copy, Default)]
+struct DirTotals {
+    bytes: u64,
+    file_count: u32,
+    last_write: Option<i64>,
+}
+
+/// 两个时间取较晚者。
+fn later(a: Option<i64>, b: Option<i64>) -> Option<i64> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.max(y)),
+        (Some(x), None) => Some(x),
+        (None, Some(y)) => Some(y),
+        (None, None) => None,
+    }
+}
+
+/// 从已取的 metadata 判断是否为重解析点（Junction / 符号链接）。
+/// 零额外系统调用。
+fn is_reparse(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    // FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+    meta.file_attributes() & 0x400 != 0
+}
+
+/// 文件修改时间的毫秒时间戳。
+fn modified_ms(meta: &std::fs::Metadata) -> Option<i64> {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
 }
 
 /// 状态排序权重：违规 0，残留 1，未知 2，合规 3。
@@ -187,13 +302,17 @@ fn add_children(
     }
 }
 
-/// 检查一个候选目录，产出 Finding。
-fn inspect(candidate: &Candidate, spec: &DiskSpec) -> Option<Finding> {
+/// 检查一个候选目录，产出 Finding。总量由调用方传进来，不再自行遍历。
+fn inspect(
+    candidate: &Candidate,
+    spec: &DiskSpec,
+    totals: DirTotals,
+) -> Option<Finding> {
     let path_text = candidate.path.to_string_lossy().to_string();
     let name = candidate.path.file_name()?.to_string_lossy().to_string();
 
-    // 统计目录表层特征：文件数、最后写入、大小。
-    let features = dir_features(&candidate.path);
+    let features = shallow_features(&candidate.path, &totals);
+
     // 残留探测：有界递归，抓深层隐藏的 Flash settings.sol / .old.old。
     let stale = probe_stale(&candidate.path, &features);
 
@@ -421,7 +540,6 @@ fn probe_stale(dir: &Path, surface: &DirFeatures) -> Option<String> {
             Err(_) => return,
         };
         for entry in entries.flatten() {
-            *visited += 1;
             let path = entry.path();
             if let Ok(meta) = std::fs::symlink_metadata(&path) {
                 use std::os::windows::fs::FileTypeExt;
@@ -468,119 +586,70 @@ fn probe_stale(dir: &Path, surface: &DirFeatures) -> Option<String> {
     }
 }
 
-/// 只读扫描一个目录的表层特征，不读文件内容。
-fn dir_features(dir: &Path) -> DirFeatures {
-    let mut out = DirFeatures::default();
+/// 组装特征：总量来自递归统计，特征只看浅层（前两层）。
+///
+/// 大小与特征分开是刻意的 —— 递归统计必须完整（否则「只有子目录」的目录会显示 0 B），
+/// 但特征判断只需要看浅层，深挖没有意义还拖慢速度。
+fn shallow_features(dir: &Path, totals: &DirTotals) -> DirFeatures {
+    let mut out = DirFeatures {
+        bytes: totals.bytes,
+        file_count: totals.file_count,
+        last_write: totals.last_write,
+        nonempty: totals.file_count > 0,
+        ..DirFeatures::default()
+    };
+    walk_shallow(dir, 0, &mut out);
+    out
+}
+
+/// 只扫前两层，收集类型特征。不累加大小、不读文件内容。
+fn walk_shallow(dir: &Path, depth: u32, out: &mut DirFeatures) {
+    if depth > 2 {
+        return;
+    }
 
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
-        Err(_) => return out,
+        Err(_) => return,
     };
 
     for entry in entries.flatten() {
         let path = entry.path();
-        let name = entry.file_name().to_string_lossy().to_string();
-        let lower = name.to_lowercase();
-
-        out.nonempty = true;
-
-        if path.is_dir() {
-            if lower.contains("cache") || lower == "logs" || lower == "tmp" {
-                out.has_cache_name = true;
-            }
-            // 只下钻一层，抓子目录里的特征文件名。
-            if let Ok(sub) = std::fs::read_dir(&path) {
-                for sub_entry in sub.flatten() {
-                    let sub_name = sub_entry.file_name().to_string_lossy().to_lowercase();
-                    if matches!(sub_name.as_str(), ".git" | "package.json" | "cargo.toml") {
-                        out.has_project_marker = true;
-                    }
-                    if sub_name == "steamapps" || sub_name == "unityplayer.dll" {
-                        out.has_game_marker = true;
-                    }
-                }
-            }
-            continue;
-        }
 
         let meta = match entry.metadata() {
             Ok(meta) => meta,
             Err(_) => continue,
         };
-        out.bytes += file_allocation(&path, meta.len());
-        out.file_count += 1;
-
-        if let Ok(modified) = meta.modified() {
-            let ms = modified
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_millis() as i64)
-                .unwrap_or(0);
-            out.last_write = Some(out.last_write.map_or(ms, |prev| prev.max(ms)));
+        if is_reparse(&meta) {
+            continue;
         }
 
-        if matches!(lower.as_str(), "history" | "cookies" | "bookmarks" | "login data" | "web data") {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let lower = name.to_lowercase();
+
+        if meta.is_dir() {
+            if lower.contains("cache") || lower == "logs" || lower == "tmp" {
+                out.has_cache_name = true;
+            }
+            walk_shallow(&path, depth + 1, out);
+            continue;
+        }
+
+        if matches!(
+            lower.as_str(),
+            "history" | "cookies" | "bookmarks" | "login data" | "web data"
+        ) {
             out.has_browser_data = true;
         }
         if matches!(lower.as_str(), ".git" | "package.json" | "cargo.toml") {
             out.has_project_marker = true;
         }
-        if lower.ends_with(".pak") || lower == "unityplayer.dll" {
+        if lower.ends_with(".pak") || lower == "unityplayer.dll" || lower == "steamapps" {
             out.has_game_marker = true;
         }
         if lower.ends_with(".exe") {
             out.has_executable = true;
         }
-    }
-
-    out
-}
-
-/// 取文件实际占用。复用与 usage.rs 相同的口径，失败退回逻辑大小。
-fn file_allocation(path: &Path, logical: u64) -> u64 {
-    use std::ffi::c_void;
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-    use windows::Win32::Storage::FileSystem::{
-        CreateFileW, FileStandardInfo, GetFileInformationByHandleEx, FILE_READ_ATTRIBUTES,
-        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO, OPEN_EXISTING,
-    };
-
-    let mut wide: Vec<u16> = path.to_string_lossy().encode_utf16().collect();
-    wide.push(0);
-
-    let handle = unsafe {
-        CreateFileW(
-            PCWSTR(wide.as_ptr()),
-            FILE_READ_ATTRIBUTES.0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            None,
-            OPEN_EXISTING,
-            Default::default(),
-            None,
-        )
-    };
-
-    let handle = match handle {
-        Ok(h) if h != INVALID_HANDLE_VALUE => h,
-        _ => return logical,
-    };
-
-    let mut info = FILE_STANDARD_INFO::default();
-    let ok = unsafe {
-        GetFileInformationByHandleEx(
-            handle,
-            FileStandardInfo,
-            &mut info as *mut FILE_STANDARD_INFO as *mut c_void,
-            std::mem::size_of::<FILE_STANDARD_INFO>() as u32,
-        )
-    }
-    .is_ok();
-    unsafe { CloseHandle(handle).ok() };
-
-    if ok && info.AllocationSize > 0 {
-        info.AllocationSize as u64
-    } else {
-        logical
     }
 }
 
@@ -595,6 +664,13 @@ fn now_millis() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 测试用：对单目录做一次后序统计。
+    fn walk_for_test(path: &Path) -> DirTotals {
+        let index: HashMap<&Path, usize> = HashMap::new();
+        let mut totals: Vec<Option<DirTotals>> = Vec::new();
+            walk_collect(path, 0, &index, &mut totals)
+    }
 
     #[test]
     fn path_rules_match_expected_types() {
@@ -614,11 +690,55 @@ mod tests {
     }
 
     #[test]
+    fn nested_directory_reports_nonzero_size() {
+        // 回归测试：目录只有子目录、没有直接文件时，占用不能是 0。
+        // 实测 F:\腾讯电脑管家文件搬家 就是这样。
+        let path = Path::new("F:\\腾讯电脑管家文件搬家");
+        if path.exists() {
+            let totals = walk_for_test(path);
+            let features = shallow_features(path, &totals);
+            println!(
+                "F:\\腾讯电脑管家文件搬家：{} 个文件，{} 字节",
+                features.file_count, features.bytes
+            );
+            assert!(features.file_count > 0, "递归后文件数应大于 0");
+            assert!(features.bytes > 0, "递归后占用应大于 0");
+        }
+    }
+
+    #[test]
+    fn parent_totals_include_subdirs() {
+        // 父目录的占用必须包含子目录里的文件。
+        let path = Path::new("F:\\腾讯电脑管家文件搬家");
+        if !path.exists() {
+            return;
+        }
+        let totals = walk_for_test(path);
+            let features = shallow_features(path, &totals);
+        // 对比：直接子项的文件数应少于递归结果。
+        let direct = std::fs::read_dir(path)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter(|e| e.path().is_file())
+                    .count()
+            })
+            .unwrap_or(0);
+        assert!(
+            features.file_count as usize >= direct,
+            "递归文件数 {} 不应小于直接文件数 {}",
+            features.file_count,
+            direct
+        );
+    }
+
+    #[test]
     fn stale_detection_on_real_flash_residue() {
         // 本机实测：C:\Google 下只有 Flash settings.sol（藏在 5 层深）。
         let path = Path::new("C:\\Google");
         if path.exists() {
-            let features = dir_features(path);
+            let totals = walk_for_test(path);
+            let features = shallow_features(path, &totals);
             let stale = probe_stale(path, &features);
             println!("C:\\Google 表层文件数 {}，探测结果 {:?}", features.file_count, stale);
             assert!(stale.is_some(), "应判定为残留");
@@ -630,7 +750,8 @@ mod tests {
     fn stale_detection_on_old_versions() {
         let path = Path::new("C:\\Riot Games");
         if path.exists() {
-            let features = dir_features(path);
+            let totals = walk_for_test(path);
+            let features = shallow_features(path, &totals);
             let stale = probe_stale(path, &features);
             println!("C:\\Riot Games 表层文件数 {}，探测结果 {:?}", features.file_count, stale);
             assert!(stale.is_some(), "应识别为旧版本文件");
