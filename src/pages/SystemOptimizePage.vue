@@ -133,10 +133,16 @@ async function toggleTweak(item: TweakItem) {
   error.value = "";
   notice.value = "";
   try {
-    await invoke("set_tweak", { id: item.id, optimize: !item.optimized });
+    const elevated = await invoke<boolean>("set_tweak", {
+      id: item.id,
+      optimize: !item.optimized,
+    });
     await loadAll();
     if (item.needsExplorer) {
       needsExplorer.value = true;
+    }
+    if (elevated) {
+      notice.value = `「${item.title}」的注册表键被系统保护，已通过管理员权限写入。`;
     }
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
@@ -368,9 +374,13 @@ onMounted(loadAll);
         </div>
 
         <p class="mt-2 text-xs leading-relaxed text-fg-faint">
-          这些开关全部改当前用户注册表，不需要管理员权限，不改系统服务。
-          不做的项：禁用 Windows Search（搜索会变慢）、禁用 Edge 服务（WebView2 应用会受影响）、
-          改 CPU 核心数（伪优化，会限制核心）。
+          这些开关改的是当前用户注册表，不改系统服务。
+          任务栏三项在部分系统上注册表键归 SYSTEM 所有，点击时会弹一次 UAC 提权，
+          其余项静默生效。
+        </p>
+        <p class="mt-1 text-xs leading-relaxed text-fg-faint">
+          不做的项：禁用 Windows Search（搜索会明显变慢）、禁用 Edge 服务（WebView2 应用会受影响）、
+          改 msconfig 处理器个数（伪优化，那是在限制核心数）。
         </p>
       </template>
     </div>

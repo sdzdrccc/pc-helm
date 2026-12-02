@@ -241,7 +241,12 @@ pub fn list() -> TweakState {
 /// 设置某个开关。
 ///
 /// `optimize` 为 true 时写入优化值，false 时写回系统默认值。
-pub fn set(id: &str, optimize: bool) -> Result<(), String> {
+/// 返回是否使用了提权（true 表示普通权限被拒、走了 UAC）。
+///
+/// 为什么需要提权：`Search` 与 `Explorer\Advanced` 两个键在部分系统上
+/// 所有者是 SYSTEM，ACL 只给 Administrators 组写权限。普通进程以中等完整性
+/// 运行时，Administrators 组处于 deny-only 状态，直接写会报「拒绝访问」。
+pub fn set(id: &str, optimize: bool) -> Result<bool, String> {
     let def = TWEAKS
         .iter()
         .find(|d| d.id == id)
@@ -253,16 +258,41 @@ pub fn set(id: &str, optimize: bool) -> Result<(), String> {
         def.default_value
     };
 
+    // 先走普通写入：大多数键（内容投放、视觉效果等）根本不需要提权。
     let subkey = HSTRING::from(def.subkey);
     let value = HSTRING::from(def.value);
-
-    write_reg_dword(
+    let direct = write_reg_dword(
         HKEY_CURRENT_USER,
         PCWSTR(subkey.as_ptr()),
         PCWSTR(value.as_ptr()),
         target,
+    );
+
+    if direct.is_ok() {
+        return Ok(false);
+    }
+
+    // 被拒时提权重试：一次 UAC 完成单值写入。
+    elevated_write(def, target).map(|()| true)
+}
+
+/// 通过临时 .reg 文件 + 提权导入写入单个值。
+fn elevated_write(def: &TweakDef, target: u32) -> Result<(), String> {
+    let body = build_elevated_reg(def, target);
+
+    super::update_pause::apply_reg(&body)
+        .map_err(|e| format!("写入被系统拒绝，提权也未成功（{}）：{e}", def.title))
+}
+
+/// 生成单值写入的 .reg 内容。
+///
+/// `HKEY_CURRENT_USER` 在 UAC 提权后仍指向同一用户
+/// （提权只提升完整性级别，不切换账户），所以这里用 HKCU 是安全的。
+fn build_elevated_reg(def: &TweakDef, target: u32) -> String {
+    format!(
+        "Windows Registry Editor Version 5.00\r\n\r\n[HKEY_CURRENT_USER\\{}]\r\n\"{}\"=dword:{:08x}\r\n",
+        def.subkey, def.value, target
     )
-    .map_err(|e| format!("写入注册表失败（{}）：{e}", def.title))
 }
 
 /// 读当前值，读不到就用默认值。
@@ -322,5 +352,42 @@ mod tests {
     #[test]
     fn unknown_id_is_rejected() {
         assert!(set("no-such-tweak", true).is_err());
+    }
+
+    #[test]
+    fn elevated_reg_is_well_formed() {
+        // 这两个键在本机被系统保护，只能提权写；同时它们最容易被写错格式。
+        for id in ["taskbar-search", "taskbar-widgets"] {
+            let def = TWEAKS.iter().find(|d| d.id == id).unwrap();
+            let reg = build_elevated_reg(def, def.optimized);
+
+            assert!(
+                reg.starts_with("Windows Registry Editor Version 5.00\r\n\r\n"),
+                "{id} 缺文件头"
+            );
+            assert!(
+                reg.contains(&format!("[HKEY_CURRENT_USER\\{}]", def.subkey)),
+                "{id} 键路径不对：{reg}"
+            );
+            assert!(
+                reg.contains(&format!("\"{}\"=dword:{:08x}", def.value, def.optimized)),
+                "{id} 值行不对：{reg}"
+            );
+            // .reg 必须是 CRLF，否则 regedit 会解析失败。
+            assert_eq!(
+                reg.matches("\r\n").count(),
+                4,
+                "{id} 换行数不对：{reg}"
+            );
+        }
+    }
+
+    #[test]
+    fn protected_keys_are_marked_needing_explorer() {
+        // 这两个键改完必须重启资源管理器才可见，标记不能丢。
+        for id in ["taskbar-search", "taskbar-widgets", "taskbar-taskview"] {
+            let def = TWEAKS.iter().find(|d| d.id == id).unwrap();
+            assert!(def.needs_explorer, "{id} 应标记需要重启资源管理器");
+        }
     }
 }

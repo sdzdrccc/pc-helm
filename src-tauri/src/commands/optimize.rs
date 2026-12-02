@@ -77,9 +77,9 @@ pub fn list_tweaks() -> TweakState {
     tweaks::list()
 }
 
-/// 设置某个调优开关。
+/// 设置某个调优开关。返回是否走了提权。
 #[tauri::command]
-pub fn set_tweak(id: String, optimize: bool) -> Result<(), String> {
+pub fn set_tweak(id: String, optimize: bool) -> Result<bool, String> {
     tweaks::set(&id, optimize)
 }
 
