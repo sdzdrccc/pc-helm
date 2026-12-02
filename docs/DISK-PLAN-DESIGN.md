@@ -87,11 +87,38 @@ struct Finding {
     evidence: String,         // 为什么识别成这个类型
     bytes: u64,               // 实际占用（复用磁盘占用的口径）
     file_count: u32,
-    status: FindStatus,       // Violation / Unknown / Compliant
+    status: FindStatus,       // Violation / Unknown / Compliant / Stale
     reason: String,           // 违规原因
     suggested_volume: String, // 建议目标盘
+    last_write: Option<i64>,  // 目录内最后写入时间（毫秒时间戳）
 }
 ```
+
+### 3.5 「应用数据」与「残留」的区分（2026-12-02 实测）
+
+本人在 C 盘根看到 `Flash_Center` / `Google` / `Tencent` / `360se6` / `SogouExplorer` / `Macromedia`，
+名字像应用数据，实际逐个下钻后确认**全是 Flash Player 残留**：
+
+| 目录 | 实际内容 | 大小 | 最后写入 |
+|---|---|---|---|
+| Flash_Center / Google / Tencent / 360se6 / SogouExplorer | 各只有一个 `settings.sol`（Flash 设置） | 315 B | 2024-05-17 |
+| Macromedia | 一个 `settings.sol` | 317 B | 2024-05-17 |
+| Riot Games | 4 个 `.old.old` 后缀旧版 DLL/EXE | 118.6 MB | 2025-07-13 |
+| GameRecorderCache / NVIDIA | 空目录 | 0 | — |
+
+Adobe Flash 2020 年底停止支持。这些是装系统时留下的空壳，**不是活跃应用数据，可以改/可以删**。
+
+**由此得出三条识别规则**：
+
+1. **不能只看目录名判类型**。`Google` 目录下只有 Flash 残留，按路径规则会误判成 Application 或 UserData。
+2. **加 `Stale` 状态**：目录内最后写入超过阈值（默认 365 天）且文件数很少，标为「疑似残留」，
+   不计入违规，但单独一组列出。用户可据此决定清理。
+3. **识别要看特征文件**：
+   - 真正的浏览器数据目录会有 `History` / `Cookies` / `Bookmarks` / `Login Data`；
+   - 只有 `Pepper Data/Shockwave Flash/settings.sol` → 残留，不是浏览器数据。
+
+这条规则的另一个好处：避免把「能删的残留」和「不能动的应用数据」混为一谈——
+后者的典型特征是**有活跃写入**，而残留是**长期不动**。
 
 ## 4. 扫描流程
 
@@ -125,7 +152,9 @@ struct Finding {
 3. **目录特征**：读目录内的文件名判断（不读文件内容）。置信度 `Probable`。
    - `.git` / `package.json` / `*.sln` → Project
    - `.pak` / `steamapps` / `UnityPlayer.dll` → Game
-   - `History` / `Cookies` / `Bookmarks` → UserData
+   - `History` / `Cookies` / `Bookmarks` / `Login Data` → UserData（真浏览器数据）
+   - **只有 `Pepper Data/Shockwave Flash/settings.sol`** → **Stale（残留）**，不是 UserData
+   - 文件名带 `.old` / `.old.old` / `.bak` 且长期无写入 → **Stale**
    - 目录内只有 `Cache` / `GPUCache` / `logs` → Cache
    - 有 `.exe` → Application
 
@@ -134,13 +163,19 @@ struct Finding {
 ### 4.3 规范对照
 
 ```
-if content_type == Unknown:
-    status = Unknown        // 不算违规
+if 命中残留特征（settings.sol 独占 / .old.old / 长期无写入）:
+    status = Stale          // 不算违规，单独「疑似残留」组
+elif content_type == Unknown:
+    status = Unknown        // 不算违规，「待确认」组
 elif content_type in volume.allowed_types:
     status = Compliant      // 不显示
 else:
     status = Violation
 ```
+
+**顺序很重要**：残留判定必须在类型识别之后、规范对照之前。
+否则 `Google` 这种名字会被路径规则先判成 Application，
+再因为 C 盘只允许 System 而报违规 —— 结果把一个 315 字节的 Flash 残留说成「违规应用」。
 
 违规原因按 C 盘与否分两种措辞：
 
@@ -175,10 +210,15 @@ src/pages/DiskPlanPage.vue            # 规范设置 + 扫描结果
 `DiskPlanPage.vue` 分两个 Tab：
 
 **规范**：每个盘一行，列出允许类型（可勾选）。底部「恢复默认」。
-**扫描结果**：顶部「开始扫描」+ 进度。结果按状态分三组：
+**扫描结果**：顶部「开始扫描」+ 进度。结果按状态分四组：
 - 违规（按盘分组，每项显示路径 / 类型 / 依据 / 占用 / 建议）
+- 疑似残留（Flash 空壳、`.old.old` 旧版本等）—— 用斜纹标记，提示可清理
 - 待确认（未知类型，每项可手动指定类型）
-- 统计条：扫描了 X 个目录，违规 Y 个，待确认 Z 个
+- 统计条：扫描了 X 个目录，违规 Y 个，残留 Z 个，待确认 W 个
+
+**「不能改」的判定**：真正的活跃应用数据（有 `History`/`Cookies` 等特征文件、且近期有写入）
+在界面上标注「应用使用中·不建议手动迁移」，并**不生成建议目标盘**——
+它要迁移必须用应用自带的设置（如微信的文件位置设置），直接搬目录会导致应用继续写回原处。
 
 ## 8. 分阶段实现顺序
 
