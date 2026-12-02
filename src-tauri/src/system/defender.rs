@@ -96,29 +96,34 @@ pub fn set_realtime(enable: bool) -> Result<(), String> {
         );
     }
 
-    let value = if enable { "$false" } else { "$true" };
-    let command = format!(
-        "$p = Start-Process -FilePath powershell -ArgumentList '-NoProfile','-Command',\
-         'Set-MpPreference -DisableRealtimeMonitoring {value}' -Verb RunAs -Wait -PassThru; \
-         Write-Output $p.ExitCode"
+    // 应用本身以管理员运行，直接执行即可，不需要再套一层提权。
+    let script = format!(
+        "Set-MpPreference -DisableRealtimeMonitoring ${}",
+        if enable { "false" } else { "true" }
     );
 
     let output = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &command])
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()
         .map_err(|e| format!("调用 PowerShell 失败：{e}"))?;
 
-    let text = String::from_utf8_lossy(&output.stdout);
-    let code = text.trim();
-    if code.is_empty() || code == "1" {
-        let err = String::from_utf8_lossy(&output.stderr);
-        if err.contains("取消") || err.to_lowercase().contains("cancel") {
-            return Err("已取消（需要在弹出的窗口里允许管理员权限）".to_string());
-        }
-        return Err("操作未完成，可能是权限不足或被安全策略阻止".to_string());
+    if output.status.success() {
+        // 命令成功不代表设置生效：改动可能被策略回滚，回读确认一次。
+        let after = status();
+        let applied = after.realtime_enabled == enable;
+        return if applied {
+            Ok(())
+        } else {
+            Err("命令已执行，但实时保护状态没有变化，可能被组策略或第三方安全软件接管".to_string())
+        };
     }
 
-    Ok(())
+    let err = String::from_utf8_lossy(&output.stderr);
+    let msg = err.trim();
+    if msg.contains("拒绝访问") || msg.to_lowercase().contains("access is denied") {
+        return Err("拒绝访问：需要管理员权限，请以管理员身份重新启动本程序。".to_string());
+    }
+    Err(format!("设置失败：{msg}"))
 }
 
 #[cfg(test)]

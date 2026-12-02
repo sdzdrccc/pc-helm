@@ -83,6 +83,12 @@ pub fn set_tweak(id: String, optimize: bool) -> Result<bool, String> {
     tweaks::set(&id, optimize)
 }
 
+/// 当前是否具备管理员权限。
+#[tauri::command]
+pub fn is_elevated() -> bool {
+    crate::system::elevation::is_elevated()
+}
+
 /// 重启资源管理器，让任务栏与桌面改动生效。
 #[tauri::command]
 pub fn restart_explorer() -> Result<(), String> {

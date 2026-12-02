@@ -176,43 +176,33 @@ fn from_days(mut days: i64) -> (i64, i64, i64) {
     (year, month, days + 1)
 }
 
-/// 通过 `.reg` 导入提权写入注册表。
+/// 通过 `.reg` 文件导入注册表。
 ///
-/// 一次 UAC 完成全部改动，比逐条 `reg add` 弹多次框好得多。
+/// 应用以管理员身份运行（见 `system::elevation`），这里直接同步执行导入。
+/// 早先的实现绕了一层「提权启动子进程再等退出码」，那条链路在部分机器上
+/// 即使系统允许静默提升也会失败，而且错误被层层包装、很难定位。
 pub fn apply_reg(content: &str) -> Result<(), String> {
     let path = std::env::temp_dir().join("pc-helm-regedit.reg");
     std::fs::write(&path, content).map_err(|e| format!("写入临时文件失败：{e}"))?;
 
-    // reg.exe 的路径参数用双引号包住，防止用户名带空格。
-    let command = format!(
-        "$p = Start-Process -FilePath reg.exe -ArgumentList 'import','\"{}\"' -Verb RunAs -Wait -PassThru; \
-         Write-Output $p.ExitCode",
-        path.display()
-    );
-
-    let output = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &command])
+    let output = std::process::Command::new("reg.exe")
+        .arg("import")
+        .arg(&path)
         .output()
-        .map_err(|e| format!("调用 PowerShell 失败：{e}"))?;
+        .map_err(|e| format!("调用 reg.exe 失败：{e}"))?;
 
     let _ = std::fs::remove_file(&path);
 
-    let text = String::from_utf8_lossy(&output.stdout);
-    let code = text.trim();
-
-    if code.is_empty() {
-        // 用户取消了 UAC：PowerShell 会抛「操作已被用户取消」。
-        let err = String::from_utf8_lossy(&output.stderr);
-        if err.contains("取消") || err.to_lowercase().contains("cancel") {
-            return Err("已取消（需要在弹出的窗口里允许管理员权限）".to_string());
-        }
-        return Err(format!("提权执行未返回结果：{}", err.trim()));
+    if output.status.success() {
+        return Ok(());
     }
 
-    if code != "0" {
-        return Err(format!("注册表导入失败，退出码 {code}"));
+    let err = String::from_utf8_lossy(&output.stderr);
+    let msg = err.trim();
+    if msg.contains("拒绝访问") || msg.to_lowercase().contains("access is denied") {
+        return Err("拒绝访问：需要管理员权限，请以管理员身份重新启动本程序。".to_string());
     }
-    Ok(())
+    Err(format!("注册表导入失败：{msg}"))
 }
 
 /// 暂停更新若干年。

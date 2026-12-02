@@ -33,6 +33,7 @@ pub fn run() {
             commands::optimize::list_tweaks,
             commands::optimize::set_tweak,
             commands::optimize::restart_explorer,
+            commands::optimize::is_elevated,
             commands::settings::get_settings,
             commands::settings::save_settings,
             commands::settings::ignore_path,

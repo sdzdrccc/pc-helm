@@ -2,6 +2,7 @@ pub mod apps;
 pub mod defender;
 pub mod device;
 pub mod disk;
+pub mod elevation;
 pub mod hardware;
 pub mod optimize;
 pub mod plan;

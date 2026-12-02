@@ -39,6 +39,7 @@ const pause = ref<UpdatePauseStatus | null>(null);
 const defender = ref<DefenderStatus | null>(null);
 const tweaks = ref<TweakItem[]>([]);
 const loading = ref(true);
+const elevated = ref(true);
 const busy = ref("");
 const error = ref("");
 const notice = ref("");
@@ -66,11 +67,14 @@ async function loadAll() {
   loading.value = true;
   error.value = "";
   try {
-    const [pauseResult, defenderResult, tweakResult] = await Promise.all([
-      invoke<UpdatePauseStatus>("get_update_pause"),
-      invoke<DefenderStatus>("get_defender_status"),
-      invoke<{ items: TweakItem[] }>("list_tweaks"),
-    ]);
+    const [pauseResult, defenderResult, tweakResult, elevatedResult] =
+      await Promise.all([
+        invoke<UpdatePauseStatus>("get_update_pause"),
+        invoke<DefenderStatus>("get_defender_status"),
+        invoke<{ items: TweakItem[] }>("list_tweaks"),
+        invoke<boolean>("is_elevated"),
+      ]);
+    elevated.value = elevatedResult;
     pause.value = pauseResult;
     defender.value = defenderResult;
     tweaks.value = tweakResult.items;
@@ -194,6 +198,17 @@ onMounted(loadAll);
         <span>{{ notice }}</span>
       </div>
 
+      <div
+        v-if="!elevated"
+        class="outline-warning mb-4 flex items-start gap-2 border p-3 text-xs"
+      >
+        <AlertTriangle :size="13" class="mt-0.5 shrink-0" />
+        <span>
+          当前以普通权限运行，暂停更新、安全中心、任务栏开关会因权限不足失败。
+          请关闭程序后右键「以管理员身份运行」，或在弹窗里允许提权。
+        </span>
+      </div>
+
       <div v-if="loading" class="text-sm text-fg-muted">读取中…</div>
 
       <template v-else>
@@ -239,7 +254,7 @@ onMounted(loadAll);
               >
                 {{ busy === "resume" ? "处理中…" : "恢复更新" }}
               </UiButton>
-              <span class="text-xs text-fg-faint">需要管理员权限，会弹一次 UAC</span>
+              <span class="text-xs text-fg-faint">需要管理员权限</span>
             </div>
 
             <p class="mt-3 text-xs leading-relaxed text-fg-muted">
@@ -301,7 +316,7 @@ onMounted(loadAll);
                   v-if="defender.tamperProtected && defender.realtimeEnabled"
                   class="text-xs text-fg-faint"
                 >
-                  需先手动关闭篡改防护
+                  需先到安全中心手动关闭篡改防护
                 </span>
               </div>
 
@@ -375,8 +390,7 @@ onMounted(loadAll);
 
         <p class="mt-2 text-xs leading-relaxed text-fg-faint">
           这些开关改的是当前用户注册表，不改系统服务。
-          任务栏三项在部分系统上注册表键归 SYSTEM 所有，点击时会弹一次 UAC 提权，
-          其余项静默生效。
+          程序启动时会请求管理员权限；如果拒绝了，任务栏三项会因键被系统保护而失败。
         </p>
         <p class="mt-1 text-xs leading-relaxed text-fg-faint">
           不做的项：禁用 Windows Search（搜索会明显变慢）、禁用 Edge 服务（WebView2 应用会受影响）、
