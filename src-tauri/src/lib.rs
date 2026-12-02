@@ -20,7 +20,8 @@ pub fn run() {
             commands::plan::reset_spec,
             commands::plan::set_override,
             commands::plan::scan_plan,
-            commands::plan::cancel_plan_scan
+            commands::plan::cancel_plan_scan,
+            commands::plan::open_directory
         ])
         .run(tauri::generate_context!())
         .expect("PC Helm 启动失败");

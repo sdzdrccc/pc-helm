@@ -5,7 +5,10 @@ import { Channel } from "@tauri-apps/api/core";
 import {
   AlertTriangle,
   Check,
+  ChevronDown,
+  ChevronRight,
   CircleHelp,
+  ExternalLink,
   RefreshCw,
   RotateCcw,
   Settings2,
@@ -78,8 +81,37 @@ const spec = ref<DiskSpec | null>(null);
 const scan = ref<PlanScan | null>(null);
 const scanning = ref(false);
 const progress = ref(0);
+const elapsed = ref(0);
 const error = ref("");
 const dirty = ref(false);
+
+/// 折叠的盘：键为 "分组名:盘符"，默认全部展开。
+const collapsed = ref<Set<string>>(new Set());
+
+function toggleCollapse(key: string) {
+  const next = new Set(collapsed.value);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  collapsed.value = next;
+}
+
+function isCollapsed(key: string): boolean {
+  return collapsed.value.has(key);
+}
+
+/// 显示用短路径，单反斜杠。
+function shortPath(item: Finding): string {
+  return `${item.volume}\\${item.name}`;
+}
+
+/// 在系统资源管理器中打开目录。
+async function openDir(path: string) {
+  try {
+    await invoke("open_directory", { path });
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : String(e);
+  }
+}
 
 /// 按状态分组。
 const violations = computed(() =>
@@ -169,6 +201,13 @@ async function runScan() {
   scanning.value = true;
   error.value = "";
   progress.value = 0;
+  elapsed.value = 0;
+
+  // 后端只在扫描完成时给总耗时；这里自己计时，扫描中也能看到秒数。
+  const startedAt = Date.now();
+  const timer = window.setInterval(() => {
+    elapsed.value = Math.floor((Date.now() - startedAt) / 1000);
+  }, 200);
 
   const channel = new Channel<PlanProgress>();
   channel.onmessage = (msg) => {
@@ -181,6 +220,7 @@ async function runScan() {
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
   } finally {
+    window.clearInterval(timer);
     scanning.value = false;
   }
 }
@@ -223,7 +263,11 @@ onMounted(loadSpec);
         </UiButton>
         <UiButton variant="ghost" :disabled="scanning" @click="runScan">
           <RefreshCw :size="14" />
-          {{ scanning ? `扫描中 ${progress}` : "开始扫描" }}
+          {{
+            scanning
+              ? `扫描中 ${elapsed}s · ${progress} 个目录`
+              : "开始扫描"
+          }}
         </UiButton>
       </div>
     </header>
@@ -358,28 +402,50 @@ onMounted(loadSpec);
           </h2>
 
           <div v-for="group in violationsByVolume" :key="group[0]" class="mb-4">
-            <div
-              class="border-b border-strong py-1 text-xs font-semibold text-fg-muted"
+            <button
+              class="focus-hard flex h-7 w-full items-center gap-2 border-b border-strong text-left text-xs font-semibold text-fg-muted transition-colors duration-100 hover:text-fg"
+              @click="toggleCollapse(`violation:${group[0]}`)"
             >
+              <component
+                :is="
+                  isCollapsed(`violation:${group[0]}`) ? ChevronRight : ChevronDown
+                "
+                :size="12"
+              />
               {{ group[0] }}
-            </div>
-            <div
-              v-for="item in group[1]"
-              :key="item.path"
-              class="grid grid-cols-[minmax(180px,1fr)_70px_100px_minmax(180px,1fr)_60px] items-center gap-2 border-b border-border py-2 text-xs"
-            >
-              <span class="min-w-0 truncate" :title="item.path">
-                {{ item.name }}
-              </span>
-              <span class="text-fg-muted">{{ typeLabel(item.contentType) }}</span>
-              <span class="font-mono">{{ formatBytes(item.bytes) }}</span>
-              <span class="min-w-0 truncate text-fg-muted" :title="item.evidence">
-                {{ item.evidence }}
-              </span>
-              <span class="font-mono text-right">
-                {{ item.suggestedVolume || "—" }}
-              </span>
-            </div>
+              <span class="font-normal">（{{ group[1].length }}）</span>
+            </button>
+            <template v-if="!isCollapsed(`violation:${group[0]}`)">
+              <div
+                v-for="item in group[1]"
+                :key="item.path"
+                class="grid grid-cols-[minmax(160px,1fr)_64px_90px_minmax(150px,1fr)_52px_24px] items-center gap-2 border-b border-border py-2 text-xs"
+              >
+                <span class="min-w-0 truncate" :title="item.path">
+                  {{ item.name }}
+                </span>
+                <span class="text-fg-muted">
+                  {{ typeLabel(item.contentType) }}
+                </span>
+                <span class="font-mono">{{ formatBytes(item.bytes) }}</span>
+                <span
+                  class="min-w-0 truncate text-fg-muted"
+                  :title="item.evidence"
+                >
+                  {{ item.evidence }}
+                </span>
+                <span class="font-mono text-right">
+                  {{ item.suggestedVolume || "—" }}
+                </span>
+                <button
+                  class="focus-hard flex h-5 w-5 items-center justify-center text-fg-muted transition-colors duration-100 hover:text-fg"
+                  :title="`打开 ${shortPath(item)}`"
+                  @click="openDir(item.path)"
+                >
+                  <ExternalLink :size="12" />
+                </button>
+              </div>
+            </template>
           </div>
         </div>
 
@@ -392,15 +458,22 @@ onMounted(loadSpec);
           <div
             v-for="item in stale"
             :key="item.path"
-            class="grid grid-cols-[minmax(180px,1fr)_100px_minmax(240px,1fr)] gap-2 border-b border-border py-2 text-xs"
+            class="grid grid-cols-[minmax(180px,1fr)_100px_minmax(220px,1fr)_24px] items-center gap-2 border-b border-border py-2 text-xs"
           >
             <span class="min-w-0 truncate" :title="item.path">
-              {{ item.volume }}\\{{ item.name }}
+              {{ shortPath(item) }}
             </span>
             <span class="font-mono">{{ formatBytes(item.bytes) }}</span>
             <span class="min-w-0 truncate text-fg-muted" :title="item.evidence">
               {{ item.evidence }}
             </span>
+            <button
+              class="focus-hard flex h-5 w-5 items-center justify-center text-fg-muted transition-colors duration-100 hover:text-fg"
+              :title="`打开 ${shortPath(item)}`"
+              @click="openDir(item.path)"
+            >
+              <ExternalLink :size="12" />
+            </button>
           </div>
         </div>
 
@@ -416,10 +489,10 @@ onMounted(loadSpec);
           <div
             v-for="item in unknowns.slice(0, 60)"
             :key="item.path"
-            class="grid grid-cols-[minmax(180px,1fr)_100px_minmax(240px,1fr)] items-center gap-2 border-b border-border py-2 text-xs"
+            class="grid grid-cols-[minmax(160px,1fr)_90px_minmax(240px,1fr)_24px] items-center gap-2 border-b border-border py-2 text-xs"
           >
             <span class="min-w-0 truncate" :title="item.path">
-              {{ item.volume }}\\{{ item.name }}
+              {{ shortPath(item) }}
             </span>
             <span class="font-mono">{{ formatBytes(item.bytes) }}</span>
             <div class="flex min-w-0 gap-1">
@@ -432,6 +505,13 @@ onMounted(loadSpec);
                 {{ type.label }}
               </button>
             </div>
+            <button
+              class="focus-hard flex h-5 w-5 items-center justify-center text-fg-muted transition-colors duration-100 hover:text-fg"
+              :title="`打开 ${shortPath(item)}`"
+              @click="openDir(item.path)"
+            >
+              <ExternalLink :size="12" />
+            </button>
           </div>
           <div v-if="unknowns.length > 60" class="py-2 text-xs text-fg-faint">
             仅显示前 60 项，共 {{ unknowns.length }} 项
