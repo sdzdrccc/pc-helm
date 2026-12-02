@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::models::{
-    ContentType, Confidence, DiskSpec, Finding, FindStatus, VolumePolicy,
+    AppSettings, Confidence, ContentType, DiskSpec, Finding, FindStatus, VolumePolicy,
 };
 
 /// 规模阈值：残留判定的文件数上限。
@@ -70,7 +70,7 @@ const PATH_RULES: &[PathRule] = &[
 ];
 
 /// 扫描一次规划，返回全部发现。
-pub fn scan(spec: &DiskSpec) -> Result<Vec<Finding>, String> {
+pub fn scan(spec: &DiskSpec, settings: &AppSettings) -> Result<Vec<Finding>, String> {
     let candidates = build_candidates(spec)?;
 
     // 候选路径 → 下标。遍历时据此判断「这个目录要不要记结果」。
@@ -98,14 +98,14 @@ pub fn scan(spec: &DiskSpec) -> Result<Vec<Finding>, String> {
         if has_candidate_ancestor {
             continue;
         }
-        let result = walk_collect(&candidate.path, 0, &index, &mut totals);
+        let result = walk_collect(&candidate.path, 0, settings.scan_depth, &index, &mut totals);
         totals[i] = Some(result);
     }
 
     let mut findings = Vec::with_capacity(candidates.len());
     for (i, candidate) in candidates.iter().enumerate() {
         let totals = totals[i].unwrap_or_default();
-        if let Some(finding) = inspect(candidate, spec, totals) {
+        if let Some(finding) = inspect(candidate, spec, totals, settings) {
             findings.push(finding);
         }
     }
@@ -121,19 +121,8 @@ pub fn scan(spec: &DiskSpec) -> Result<Vec<Finding>, String> {
     Ok(findings)
 }
 
-/// 违规但体量小于此值时，归为「小额」不列为需处理。
-///
-/// 100 MB 的依据：搬移一个目录的成本（应用可能写回原路径、需要重启、
-/// 出问题要回滚）在 100 MB 以下时明显高于收益。
-pub const MIN_ACTIONABLE_BYTES: u64 = 100 * 1024 * 1024;
-
-/// 递归统计的最大深度。
-///
-/// 不是无界递归：全盘 338 万条目要 142 秒，用户等不起。
-/// 实测深度 8 只要 ~8 秒却能覆盖 93% 的字节量（见 bench_depth），
-/// 应用目录极少超过 8 层，对「这个目录大概多大」的判断完全够用。
-/// 超深目录（如层层嵌套的 node_modules）只算到第 8 层，略偏小但不影响排序。
-const MAX_SCAN_DEPTH: u32 = 8;
+// 扫描深度与小额阈值已改为用户可调，见 models::AppSettings。
+// 默认值依据：深度 8 覆盖 93% 字节量、全盘约 9 秒；小额 100 MB。
 
 /// 后序遍历：先算子目录，再累计自身，遇到候选就记录总量。
 ///
@@ -141,6 +130,7 @@ const MAX_SCAN_DEPTH: u32 = 8;
 fn walk_collect(
     dir: &Path,
     depth: u32,
+    max_depth: u32,
     candidates: &HashMap<&Path, usize>,
     totals: &mut Vec<Option<DirTotals>>,
 ) -> DirTotals {
@@ -158,8 +148,8 @@ fn walk_collect(
             }
 
             if meta.is_dir() {
-                if depth < MAX_SCAN_DEPTH {
-                    let sub = walk_collect(&entry.path(), depth + 1, candidates, totals);
+                if depth < max_depth {
+                    let sub = walk_collect(&entry.path(), depth + 1, max_depth, candidates, totals);
                     local.bytes += sub.bytes;
                     local.file_count += sub.file_count;
                     local.last_write = later(local.last_write, sub.last_write);
@@ -314,9 +304,16 @@ fn inspect(
     candidate: &Candidate,
     spec: &DiskSpec,
     totals: DirTotals,
+    settings: &AppSettings,
 ) -> Option<Finding> {
     let path_text = candidate.path.to_string_lossy().to_string();
     let name = candidate.path.file_name()?.to_string_lossy().to_string();
+
+    // 用户明确忽略的目录：不产出结果。
+    // 大小统计照常（父目录的总量才不会偏小），只是不再报违规。
+    if settings.is_ignored(&path_text) {
+        return None;
+    }
 
     let features = shallow_features(&candidate.path, &totals);
 
@@ -379,7 +376,7 @@ fn inspect(
             Ok(()) => (FindStatus::Compliant, String::new()),
             // 体量太小的违规不列为「需要处理」：
             // 搬一个几 MB 的目录收益近乎为零，却可能让应用找不到路径。
-            Err(_) if totals.bytes < MIN_ACTIONABLE_BYTES => {
+            Err(_) if totals.bytes < settings.minor_threshold_bytes() => {
                 (FindStatus::Minor, String::new())
             }
             Err(reason) => (FindStatus::Violation, reason),
@@ -777,7 +774,7 @@ mod tests {
     fn walk_for_test(path: &Path) -> DirTotals {
         let index: HashMap<&Path, usize> = HashMap::new();
         let mut totals: Vec<Option<DirTotals>> = Vec::new();
-            walk_collect(path, 0, &index, &mut totals)
+            walk_collect(path, 0, AppSettings::default().scan_depth, &index, &mut totals)
     }
 
     #[test]
@@ -900,7 +897,7 @@ mod tests {
     #[test]
     fn full_scan_on_real_machine() {
         let spec = crate::system::spec_store::default_spec();
-        let findings = scan(&spec).expect("扫描失败");
+        let findings = scan(&spec, &AppSettings::default()).expect("扫描失败");
         println!("扫描到 {} 个候选目录：", findings.len());
         for finding in findings.iter().take(20) {
             println!(
@@ -930,5 +927,28 @@ mod tests {
             );
             assert!(finding.evidence.contains("Flash"));
         }
+
+        // 忽略列表生效：把某个实际存在的目录加入忽略后，结果里不该再有它。
+        // 用 C:\Google（必然存在且被判残留）作样本，避免依赖特定违规项。
+        // 只扫 C 盘，避免为了这个断言再跑一遍全盘。
+        let mut c_only = spec.clone();
+        c_only.volumes.retain(|v| v.volume_id == "C:");
+        let mut settings = AppSettings::default();
+        settings.ignored_paths.push("C:\\Google".to_string());
+        let filtered = scan(&c_only, &settings).expect("扫描失败");
+        assert!(
+            !filtered
+                .iter()
+                .any(|f| f.path.eq_ignore_ascii_case("C:\\Google")),
+            "被忽略的目录不应出现在结果里"
+        );
+        // 对照组：同一个盘不忽略时，它应该在。
+        let baseline = scan(&c_only, &AppSettings::default()).expect("扫描失败");
+        assert!(
+            baseline
+                .iter()
+                .any(|f| f.path.eq_ignore_ascii_case("C:\\Google")),
+            "未忽略时 C:\\Google 应出现在结果里"
+        );
     }
 }

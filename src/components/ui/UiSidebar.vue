@@ -76,12 +76,20 @@ function switchTab(next: "disk" | "system") {
 const menuOpen = ref(false);
 
 const menuItems = [
-  { label: "设置", icon: Settings },
-  { label: "外观", icon: Sun },
-  { label: "帮助", icon: CircleHelp },
-  { label: "检查更新", icon: RefreshCw },
-  { label: "关于pc helm", icon: Info, tag: "0.1.0" },
-];
+  { id: "settings", label: "设置", icon: Settings },
+  { id: "appearance", label: "外观", icon: Sun },
+  { id: "help", label: "帮助", icon: CircleHelp },
+  { id: "check-update", label: "检查更新", icon: RefreshCw },
+  { id: "about", label: "关于pc helm", icon: Info, tag: "0.1.0" },
+] as const;
+
+/// 目前只接了「设置」，其余四项尚未实现，保持弹窗关闭即可。
+function onMenuClick(id: string) {
+  menuOpen.value = false;
+  if (id === "settings") {
+    emit("update:active", "settings");
+  }
+}
 </script>
 
 <template>
@@ -172,14 +180,14 @@ const menuItems = [
 
       <button
         v-for="item in menuItems"
-        :key="item.label"
+        :key="item.id"
         class="focus-hard flex h-[30px] w-full items-center gap-2 px-3 text-left text-[11px] transition-colors duration-100 hover:bg-surface"
         role="menuitem"
-        @click="menuOpen = false"
+        @click="onMenuClick(item.id)"
       >
         <component :is="item.icon" :size="13" :stroke-width="1.3" class="shrink-0" />
         <span>{{ item.label }}</span>
-        <span v-if="item.tag" class="ml-auto font-mono text-[11px] text-fg-faint">
+        <span v-if="'tag' in item" class="ml-auto font-mono text-[11px] text-fg-faint">
           {{ item.tag }}
         </span>
       </button>

@@ -9,6 +9,7 @@ import {
   ChevronRight,
   CircleHelp,
   ExternalLink,
+  EyeOff,
   RefreshCw,
   RotateCcw,
   Settings2,
@@ -98,6 +99,23 @@ function toggleCollapse(key: string) {
 
 function isCollapsed(key: string): boolean {
   return collapsed.value.has(key);
+}
+
+/// 忽略某目录：加入忽略列表，之后不再提示。
+async function ignoreItem(item: Finding) {
+  error.value = "";
+  try {
+    await invoke("ignore_path", { path: item.path });
+    // 本地先移出列表，避免重扫才能看到效果。
+    if (scan.value) {
+      scan.value.findings = scan.value.findings.filter(
+        (f) => f.path !== item.path,
+      );
+      scan.value.violations = Math.max(0, scan.value.violations - 1);
+    }
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : String(e);
+  }
 }
 
 /// 在系统资源管理器中打开目录。
@@ -432,7 +450,7 @@ onMounted(loadSpec);
               <div
                 v-for="item in group[1]"
                 :key="item.path"
-                class="grid grid-cols-[minmax(160px,1fr)_64px_90px_minmax(150px,1fr)_52px_24px] items-center gap-2 border-b border-border py-2 text-xs"
+                class="grid grid-cols-[minmax(160px,1fr)_64px_90px_minmax(150px,1fr)_52px_24px_24px] items-center gap-2 border-b border-border py-2 text-xs"
               >
                 <span class="min-w-0 truncate" :title="item.path">
                   {{ item.name }}
@@ -456,6 +474,13 @@ onMounted(loadSpec);
                   @click="openDir(item.path)"
                 >
                   <ExternalLink :size="12" />
+                </button>
+                <button
+                  class="focus-hard flex h-5 w-5 items-center justify-center text-fg-muted transition-colors duration-100 hover:text-fg"
+                  :title="`忽略 ${item.path}：不再提示`"
+                  @click="ignoreItem(item)"
+                >
+                  <EyeOff :size="12" />
                 </button>
               </div>
             </template>

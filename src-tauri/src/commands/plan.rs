@@ -100,7 +100,8 @@ fn run_scan(progress: &Channel<PlanProgress>) -> Result<PlanScan, String> {
     let started = std::time::Instant::now();
     let spec = spec_store::load()?;
 
-    let mut all = plan::scan(&spec)?;
+    let settings = crate::system::settings_store::load();
+    let mut all = plan::scan(&spec, &settings)?;
     let checked = all.len() as u32;
 
     let _ = progress.send(PlanProgress {

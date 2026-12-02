@@ -128,3 +128,39 @@
   outline: var(--border-width-strong) solid var(--fg);
   outline-offset: 0;
 }
+
+/* 滑杆：细轨 + 方块拇指，零圆角 */
+.range-hard {
+  -webkit-appearance: none;
+  appearance: none;
+  height: var(--border-width-strong);
+  background: var(--border-strong);
+  border-radius: 0;
+  cursor: pointer;
+  outline: none;
+}
+
+.range-hard::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 16px;
+  background: var(--fg);
+  border: none;
+  border-radius: 0;
+  cursor: pointer;
+}
+
+.range-hard::-moz-range-thumb {
+  width: 12px;
+  height: 16px;
+  background: var(--fg);
+  border: none;
+  border-radius: 0;
+  cursor: pointer;
+}
+
+.range-hard:focus-visible {
+  outline: var(--border-width-strong) solid var(--fg);
+  outline-offset: 2px;
+}

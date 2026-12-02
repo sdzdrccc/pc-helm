@@ -7,6 +7,7 @@ import DiskOverviewPage from "./pages/DiskOverviewPage.vue";
 import DiskPlanPage from "./pages/DiskPlanPage.vue";
 import DiskUsagePage from "./pages/DiskUsagePage.vue";
 import HardwarePage from "./pages/HardwarePage.vue";
+import SettingsPage from "./pages/SettingsPage.vue";
 import StartupPage from "./pages/StartupPage.vue";
 import PlaceholderPage from "./pages/PlaceholderPage.vue";
 
@@ -19,6 +20,7 @@ const pages: Record<string, Component> = {
   "disk-usage": DiskUsagePage,
   "app-management": AppManagementPage,
   startup: StartupPage,
+  settings: SettingsPage,
 };
 
 /// 当前页面。未实现的模块落到占位页。
