@@ -99,11 +99,6 @@ function isCollapsed(key: string): boolean {
   return collapsed.value.has(key);
 }
 
-/// 显示用短路径，单反斜杠。
-function shortPath(item: Finding): string {
-  return `${item.volume}\\${item.name}`;
-}
-
 /// 在系统资源管理器中打开目录。
 async function openDir(path: string) {
   try {
@@ -447,7 +442,7 @@ onMounted(loadSpec);
                 </span>
                 <button
                   class="focus-hard flex h-5 w-5 items-center justify-center text-fg-muted transition-colors duration-100 hover:text-fg"
-                  :title="`打开 ${shortPath(item)}`"
+                  :title="`打开 ${item.path}`"
                   @click="openDir(item.path)"
                 >
                   <ExternalLink :size="12" />
@@ -482,7 +477,7 @@ onMounted(loadSpec);
                 class="grid grid-cols-[minmax(180px,1fr)_100px_minmax(220px,1fr)_24px] items-center gap-2 border-b border-border py-2 text-xs"
               >
                 <span class="min-w-0 truncate" :title="item.path">
-                  {{ shortPath(item) }}
+                  {{ item.name }}
                 </span>
                 <span class="font-mono">{{ formatBytes(item.bytes) }}</span>
                 <span
@@ -493,7 +488,7 @@ onMounted(loadSpec);
                 </span>
                 <button
                   class="focus-hard flex h-5 w-5 items-center justify-center text-fg-muted transition-colors duration-100 hover:text-fg"
-                  :title="`打开 ${shortPath(item)}`"
+                  :title="`打开 ${item.path}`"
                   @click="openDir(item.path)"
                 >
                   <ExternalLink :size="12" />
@@ -533,7 +528,7 @@ onMounted(loadSpec);
                 class="grid grid-cols-[minmax(160px,1fr)_90px_minmax(240px,1fr)_24px] items-center gap-2 border-b border-border py-2 text-xs"
               >
                 <span class="min-w-0 truncate" :title="item.path">
-                  {{ shortPath(item) }}
+                  {{ item.name }}
                 </span>
                 <span class="font-mono">{{ formatBytes(item.bytes) }}</span>
                 <div class="flex min-w-0 gap-1">
@@ -548,7 +543,7 @@ onMounted(loadSpec);
                 </div>
                 <button
                   class="focus-hard flex h-5 w-5 items-center justify-center text-fg-muted transition-colors duration-100 hover:text-fg"
-                  :title="`打开 ${shortPath(item)}`"
+                  :title="`打开 ${item.path}`"
                   @click="openDir(item.path)"
                 >
                   <ExternalLink :size="12" />
