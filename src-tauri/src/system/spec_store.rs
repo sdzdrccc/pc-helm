@@ -34,7 +34,12 @@ pub fn load() -> Result<DiskSpec, String> {
 
     match serde_json::from_str::<DiskSpec>(&text) {
         Ok(mut spec) => {
+            let migrated = migrate(&mut spec);
             normalize(&mut spec);
+            if migrated {
+                // 迁移一次就落盘，避免每次启动重复处理。
+                let _ = save(&spec);
+            }
             Ok(spec)
         }
         Err(err) => {
@@ -46,6 +51,34 @@ pub fn load() -> Result<DiskSpec, String> {
     }
 }
 
+/// 当前规范版本。
+///
+/// v1：C 盘仅系统（会产生大量假阳性）
+/// v2：C 盘允许系统 + 用户数据
+const CURRENT_VERSION: u32 = 2;
+
+/// 把旧版规范迁移到当前版本。返回是否发生了迁移。
+fn migrate(spec: &mut DiskSpec) -> bool {
+    if spec.version >= CURRENT_VERSION {
+        return false;
+    }
+
+    if spec.version < 2 {
+        // v1 → v2：系统盘补上「用户数据」。
+        // v1 的「仅系统」把 526 个正常的用户目录判成违规，实测噪音太大。
+        for volume in spec.volumes.iter_mut() {
+            if is_system_drive(&volume.drive)
+                && !volume.allowed_types.contains(&ContentType::UserData)
+            {
+                volume.allowed_types.push(ContentType::UserData);
+            }
+        }
+    }
+
+    spec.version = CURRENT_VERSION;
+    true
+}
+
 /// 保存规范。惰性建目录 —— 只有真正落盘时才创建文件夹。
 pub fn save(spec: &DiskSpec) -> Result<(), String> {
     let path = spec_path()?;
@@ -55,7 +88,7 @@ pub fn save(spec: &DiskSpec) -> Result<(), String> {
         .map_err(|e| format!("创建规范目录失败：{e}"))?;
 
     let mut outgoing = spec.clone();
-    outgoing.version = 1;
+    outgoing.version = CURRENT_VERSION;
     outgoing.updated_at = now_iso();
     normalize(&mut outgoing);
 
@@ -79,13 +112,27 @@ pub fn reset() -> Result<DiskSpec, String> {
     Ok(spec)
 }
 
-/// 规范化：C 盘强制仅系统；补齐缺失的盘策略。
+/// 规范化：C 盘限定在「系统 + 用户数据」范围内。
+///
+/// 不是「仅系统」—— 用户数据本来就在 `C:\Users`，禁掉会制造大量假阳性。
+/// 但也不放开游戏、大型应用、媒体：那些才是系统盘该搬走的东西。
 fn normalize(spec: &mut DiskSpec) {
     for volume in spec.volumes.iter_mut() {
         if is_system_drive(&volume.drive) {
-            volume.allowed_types = vec![ContentType::System];
+            volume
+                .allowed_types
+                .retain(|t| matches!(t, ContentType::System | ContentType::UserData));
+
+            if !volume.allowed_types.contains(&ContentType::System) {
+                volume.allowed_types.push(ContentType::System);
+            }
         }
     }
+}
+
+/// C 盘允许的类型（前端也用它判断哪些按钮可点）。
+pub fn system_drive_allowed() -> [ContentType; 2] {
+    [ContentType::System, ContentType::UserData]
 }
 
 /// 是否系统盘（C:）。
@@ -120,7 +167,7 @@ pub fn default_spec() -> DiskSpec {
         .collect();
 
     DiskSpec {
-        version: 1,
+        version: CURRENT_VERSION,
         updated_at: now_iso(),
         volumes,
         overrides: Vec::<PathOverride>::new(),
@@ -128,9 +175,13 @@ pub fn default_spec() -> DiskSpec {
 }
 
 /// 默认允许类型。
+///
+/// C 盘允许 UserData：用户数据本来就存放在 `C:\Users\...\AppData`，
+/// 「仅系统」会让 526 个正常目录报违规（实测 C 盘 569 违规里 526 个是 UserData），
+/// 结果是把噪音当问题。真正该搬走的是 C 盘的游戏、大型应用、媒体文件。
 pub fn default_types_for(drive: char) -> Vec<ContentType> {
     match drive.to_ascii_uppercase() {
-        'C' => vec![ContentType::System],
+        'C' => vec![ContentType::System, ContentType::UserData],
         'D' => vec![ContentType::Application, ContentType::Game, ContentType::Cache],
         'E' => vec![ContentType::Game, ContentType::Project, ContentType::Media],
         'F' => vec![ContentType::Project, ContentType::Archive, ContentType::Game],
@@ -189,7 +240,11 @@ mod tests {
 
     #[test]
     fn default_types_match_decision() {
-        assert_eq!(default_types_for('C'), vec![ContentType::System]);
+        // C 盘允许系统与用户数据 —— 用户数据本来就在用户目录，禁掉会制造假阳性。
+        assert_eq!(
+            default_types_for('C'),
+            vec![ContentType::System, ContentType::UserData]
+        );
         assert_eq!(
             default_types_for('D'),
             vec![ContentType::Application, ContentType::Game, ContentType::Cache]
@@ -205,23 +260,27 @@ mod tests {
     }
 
     #[test]
-    fn normalize_forces_system_only() {
+    fn normalize_restricts_system_drive() {
         let mut spec = DiskSpec {
             version: 1,
             updated_at: "now".to_string(),
             volumes: vec![VolumePolicy {
                 volume_id: "C:".to_string(),
                 drive: "C".to_string(),
-                allowed_types: vec![ContentType::Game, ContentType::Cache],
+                allowed_types: vec![
+                    ContentType::Game,
+                    ContentType::UserData,
+                    ContentType::Cache,
+                ],
             }],
             overrides: vec![],
         };
         normalize(&mut spec);
-        assert_eq!(
-            spec.volumes[0].allowed_types,
-            vec![ContentType::System],
-            "C 盘必须强制仅系统"
-        );
+        let types = &spec.volumes[0].allowed_types;
+        assert!(types.contains(&ContentType::System), "C 盘必须包含系统");
+        assert!(types.contains(&ContentType::UserData), "C 盘应保留用户数据");
+        assert!(!types.contains(&ContentType::Game), "C 盘不应允许游戏");
+        assert!(!types.contains(&ContentType::Cache), "C 盘不应允许缓存");
     }
 
     #[test]

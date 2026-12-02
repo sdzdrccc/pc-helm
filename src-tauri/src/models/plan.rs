@@ -95,8 +95,10 @@ impl Confidence {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum FindStatus {
-    /// 不符合规范。
+    /// 不符合规范，且值得处理。
     Violation,
+    /// 不符合规范但体量太小，搬移收益低于风险，不建议处理。
+    Minor,
     /// 无法识别，待人工确认。
     Unknown,
     /// 疑似残留（长期无写入的空壳或旧版本文件）。
@@ -210,6 +212,8 @@ pub struct PlanScan {
     pub stale: u32,
     /// 待确认数。
     pub unknown: u32,
+    /// 小额违规数（不符合规范但体量太小，不建议处理）。
+    pub minor: u32,
     /// 全部发现（含合规项，前端按需过滤）。
     pub findings: Vec<Finding>,
     /// 耗时毫秒。

@@ -111,12 +111,14 @@ fn run_scan(progress: &Channel<PlanProgress>) -> Result<PlanScan, String> {
     let mut violations = 0u32;
     let mut stale = 0u32;
     let mut unknown = 0u32;
+    let mut minor = 0u32;
 
     for finding in &all {
         match finding.status {
             crate::models::FindStatus::Violation => violations += 1,
             crate::models::FindStatus::Stale => stale += 1,
             crate::models::FindStatus::Unknown => unknown += 1,
+            crate::models::FindStatus::Minor => minor += 1,
             crate::models::FindStatus::Compliant => {}
         }
     }
@@ -130,6 +132,7 @@ fn run_scan(progress: &Channel<PlanProgress>) -> Result<PlanScan, String> {
         violations,
         stale,
         unknown,
+        minor,
         findings: all,
         elapsed_ms: started.elapsed().as_millis() as u64,
     })
@@ -190,7 +193,7 @@ mod tests {
 
         assert!(result.checked > 0, "应扫描到目录");
         assert_eq!(
-            result.violations + result.stale + result.unknown,
+            result.violations + result.stale + result.unknown + result.minor,
             result.findings.len() as u32,
             "统计数应与发现数一致"
         );

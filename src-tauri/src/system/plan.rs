@@ -121,6 +121,12 @@ pub fn scan(spec: &DiskSpec) -> Result<Vec<Finding>, String> {
     Ok(findings)
 }
 
+/// 违规但体量小于此值时，归为「小额」不列为需处理。
+///
+/// 100 MB 的依据：搬移一个目录的成本（应用可能写回原路径、需要重启、
+/// 出问题要回滚）在 100 MB 以下时明显高于收益。
+pub const MIN_ACTIONABLE_BYTES: u64 = 100 * 1024 * 1024;
+
 /// 递归统计的最大深度。
 ///
 /// 不是无界递归：全盘 338 万条目要 142 秒，用户等不起。
@@ -206,13 +212,14 @@ fn modified_ms(meta: &std::fs::Metadata) -> Option<i64> {
         .map(|d| d.as_millis() as i64)
 }
 
-/// 状态排序权重：违规 0，残留 1，未知 2，合规 3。
+/// 状态排序权重：违规 0，残留 1，未知 2，小额 3，合规 4。
 fn status_rank(status: FindStatus) -> u8 {
     match status {
         FindStatus::Violation => 0,
         FindStatus::Stale => 1,
         FindStatus::Unknown => 2,
-        FindStatus::Compliant => 3,
+        FindStatus::Minor => 3,
+        FindStatus::Compliant => 4,
     }
 }
 
@@ -332,18 +339,30 @@ fn inspect(
                 reason.clone(),
             )
         } else {
-            // ③ 内置路径规则。
-            match match_path_rule(&path_text) {
-                Some((kind, rule)) => (
-                    kind,
-                    Confidence::Probable,
-                    format!("路径规则：命中“{rule}”"),
-                ),
-                None => {
-                    // ④ 目录特征。
-                    match features.classify() {
-                        Some((kind, evidence)) => (kind, Confidence::Probable, evidence),
-                        None => (ContentType::Unknown, Confidence::Unknown, "未识别".to_string()),
+            // ③ 上下文规则：按目录所在位置推断，不看名字。
+            // AppData 的语义就是「应用数据存放区」，里面的子目录不该逐个猜 ——
+            // 实测 C 盘 280 个待确认几乎全来自这里。
+            if let Some((kind, evidence)) = context_rule(&path_text, &name) {
+                (kind, Confidence::Probable, evidence)
+            }
+            // ④ 内置路径规则。
+            else {
+                match match_path_rule(&path_text) {
+                    Some((kind, rule)) => (
+                        kind,
+                        Confidence::Probable,
+                        format!("路径规则：命中“{rule}”"),
+                    ),
+                    None => {
+                        // ⑤ 目录特征。
+                        match features.classify() {
+                            Some((kind, evidence)) => (kind, Confidence::Probable, evidence),
+                            None => (
+                                ContentType::Unknown,
+                                Confidence::Unknown,
+                                "未识别".to_string(),
+                            ),
+                        }
                     }
                 }
             }
@@ -358,6 +377,11 @@ fn inspect(
     } else {
         match compare_to_spec(kind, &candidate.volume, spec) {
             Ok(()) => (FindStatus::Compliant, String::new()),
+            // 体量太小的违规不列为「需要处理」：
+            // 搬一个几 MB 的目录收益近乎为零，却可能让应用找不到路径。
+            Err(_) if totals.bytes < MIN_ACTIONABLE_BYTES => {
+                (FindStatus::Minor, String::new())
+            }
             Err(reason) => (FindStatus::Violation, reason),
         }
     };
@@ -387,6 +411,12 @@ fn inspect(
 
 /// 对照规范。符合返回 Ok，不符合返回 Err(原因)。
 fn compare_to_spec(kind: ContentType, volume_id: &str, spec: &DiskSpec) -> Result<(), String> {
+    // 系统组件不报违规：Recovery、WindowsApps 这类在哪块盘都搬不走，
+    // 提出来只会制造噪音。
+    if kind == ContentType::System {
+        return Ok(());
+    }
+
     let policy = match spec.policy_for(volume_id) {
         Some(policy) => policy,
         None => return Err(format!("{volume_id} 未配置规范")),
@@ -398,7 +428,7 @@ fn compare_to_spec(kind: ContentType, volume_id: &str, spec: &DiskSpec) -> Resul
 
     if is_system_volume(policy) {
         Err(format!(
-            "位于系统盘，规范要求只放系统内容；当前为{}。",
+            "位于系统盘，规范要求只放系统与用户数据；当前为{}。",
             kind.label()
         ))
     } else {
@@ -430,6 +460,84 @@ fn suggest_volume(kind: ContentType, spec: &DiskSpec) -> String {
         }
     }
     String::new()
+}
+
+/// 上下文规则：按目录所在位置推断类型。
+///
+/// 与「路径规则」的区别：这里看的是**位置语义**，不是目录名。
+/// AppData 就是应用数据区、用户目录下的 Pictures 就是媒体文件夹，
+/// 这是有依据的推断，不算硬猜。
+fn context_rule(path: &str, name: &str) -> Option<(ContentType, String)> {
+    let lower = path.to_lowercase();
+    let name_lower = name.to_lowercase();
+
+    // 缓存类目录名：含 cache / tmp / temp / download，或常见的崩溃与着色器缓存。
+    // 这一条不限位置 —— 盘根的 tmp、360Downloads 之类也能命中。
+    let looks_cache = name_lower.contains("cache")
+        || name_lower.contains("tmp")
+        || name_lower.contains("temp")
+        || name_lower.contains("download")
+        || name_lower.ends_with("logs")
+        || name_lower == "crashdumps"
+        || name_lower == "d3dscache"
+        || name_lower.contains("section");
+    if looks_cache {
+        return Some((ContentType::Cache, "目录名为缓存类".to_string()));
+    }
+
+    // 系统组件目录（App 包、系统日志等），不该被当成用户数据。
+    if matches!(
+        name_lower.as_str(),
+        "windowsapps" | "wpsystem" | "perflogs" | "recovery" | "boot" | "$winreagent"
+    ) {
+        return Some((ContentType::System, "系统组件目录".to_string()));
+    }
+
+    // AppData 三个分区（Local / Roaming / LocalLow）都是应用数据。
+    let in_appdata = lower.contains("\\appdata\\local")
+        || lower.contains("\\appdata\\roaming")
+        || lower.contains("\\appdata\\locallow");
+    if in_appdata || lower.ends_with("\\appdata") {
+        return Some((ContentType::UserData, "位于 AppData 应用数据区".to_string()));
+    }
+
+    // 用户目录下的标准文件夹。
+    if lower.contains("\\users\\") {
+        let kind = match name_lower.as_str() {
+            "pictures" | "videos" | "music" => Some((
+                ContentType::Media,
+                "用户目录下的媒体文件夹".to_string(),
+            )),
+            "documents" | "desktop" => Some((
+                ContentType::UserData,
+                "用户目录下的文档文件夹".to_string(),
+            )),
+            "downloads" => Some((
+                ContentType::Cache,
+                "下载目录，内容可随时清理".to_string(),
+            )),
+            _ => None,
+        };
+        if kind.is_some() {
+            return kind;
+        }
+    }
+
+    // 用户主目录的直接子项（C:\Users\<用户名>\xxx）：这个位置本身就是用户数据区。
+    // .ssh / .m2 / .nuget / CodeBuddy 这类都在这里，逐个建规则没有尽头。
+    let parts: Vec<&str> = lower.split('\\').filter(|s| !s.is_empty()).collect();
+    let is_direct_profile_child = parts.len() == 4
+        && parts[0].ends_with(':')
+        && parts[0].len() == 2
+        && parts[1] == "users";
+    if is_direct_profile_child {
+        return Some((
+            ContentType::UserData,
+            "位于用户主目录（用户数据区）".to_string(),
+        ));
+    }
+
+    None
 }
 
 /// 按路径规则匹配，返回类型与命中的片段。
@@ -764,9 +872,18 @@ mod tests {
         let spec = crate::system::spec_store::default_spec();
         let c = spec.policy_for("C:").unwrap();
         assert!(compare_to_spec(ContentType::System, "C:", &spec).is_ok());
+        // 用户数据在 C 盘是正常的：它本来就存放在用户目录。
+        assert!(compare_to_spec(ContentType::UserData, "C:", &spec).is_ok());
+        // 游戏、缓存、媒体才该搬走。
         assert!(compare_to_spec(ContentType::Game, "C:", &spec).is_err());
         assert!(compare_to_spec(ContentType::Cache, "C:", &spec).is_err());
-        assert_eq!(c.allowed_types, vec![ContentType::System]);
+        assert!(compare_to_spec(ContentType::Media, "C:", &spec).is_err());
+        // 系统组件在任何盘都不报违规。
+        assert!(compare_to_spec(ContentType::System, "D:", &spec).is_ok());
+        assert_eq!(
+            c.allowed_types,
+            vec![ContentType::System, ContentType::UserData]
+        );
     }
 
     #[test]

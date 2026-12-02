@@ -12,7 +12,7 @@
 
 | 决策点 | 结论 |
 |---|---|
-| C 盘策略 | **严格：仅系统**。Tencent / Riot Games / Google / 360se6 等一律报违规 |
+| C 盘策略 | **系统 + 用户数据**（2026-12-02 修正，原为「严格仅系统」） |
 | 分类粒度 | **八类**：系统 / 应用 / 游戏 / 项目 / 缓存 / 用户数据 / 媒体 / 归档 |
 | 未知目录 | **单独一组「待确认」**，不算违规，可手动指定类型 |
 
@@ -60,14 +60,18 @@ System / Application / Game / Project / Cache / UserData / Media / Archive
 
 - `volumeId` 用**盘符**即可（pc-helm 是单机工具，不追求卷 GUID 绑定；旧项目用 GUID 是为了应对盘符变化，这里过度设计）。
 - `overrides` 是用户手动指定，优先级最高，命中后不再走规则。
-- C 盘在系统盘上**强制 Only System**，用户不可放宽（防止误操作把整个 C 盘放开）。
+- C 盘限定在**系统 + 用户数据**之间，用户不能放开到游戏/大型应用/媒体。
+
+  **为什么不是「仅系统」**：实测 C 盘 569 个违规里 526 个是 UserData（用户目录与 AppData），
+  而用户数据本来就该在 C 盘的用户目录。按「仅系统」跑，等于把正常目录全判成违规，
+  噪音盖过了真问题。修正后违规降到 11 个，都是真该搬的游戏、缓存、媒体。
 - 加载时若 JSON 损坏：备份为 `spec.json.broken-<时间戳>`，再重建默认规范。不覆盖原始内容。
 
 ### 3.3 默认规范（按本机实际布局）
 
 | 盘 | 允许类型 | 依据 |
 |---|---|---|
-| C: | System | 严格策略（大人拍板） |
+| C: | System / UserData | 用户数据本就在用户目录，禁掉会产生大量假阳性 |
 | D: | Application / Game / Cache | 有 WeGameApps / Program Files / 下载缓存 |
 | E: | Game / Project / Media | 有 SteamLibrary / zxc / 腾讯电脑管家截图 |
 | F: | Project / Archive / Game | 有 zxc / Perforce / Yuzu / 模拟器 / SteamLibrary |

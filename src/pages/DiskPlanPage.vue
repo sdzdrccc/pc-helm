@@ -44,7 +44,7 @@ interface Finding {
   evidence: string;
   bytes: number;
   fileCount: number;
-  status: "violation" | "unknown" | "stale" | "compliant";
+  status: "violation" | "minor" | "unknown" | "stale" | "compliant";
   reason: string;
   suggestedVolume: string;
   lastWrite: number | null;
@@ -56,6 +56,7 @@ interface PlanScan {
   violations: number;
   stale: number;
   unknown: number;
+  minor: number;
   findings: Finding[];
   elapsedMs: number;
 }
@@ -117,6 +118,9 @@ const stale = computed(() =>
 );
 const unknowns = computed(() =>
   (scan.value?.findings ?? []).filter((f) => f.status === "unknown"),
+);
+const minors = computed(() =>
+  (scan.value?.findings ?? []).filter((f) => f.status === "minor"),
 );
 
 /// 按盘分组，键为盘符，组内保持占用降序（后端已排好）。
@@ -363,7 +367,7 @@ onMounted(loadSpec);
 
       <template v-else>
         <div
-          class="mb-5 grid grid-cols-4 gap-3 border border-border p-3 text-xs"
+          class="mb-5 grid grid-cols-5 gap-3 border border-border p-3 text-xs"
         >
           <div>
             <div class="text-fg-muted">检查目录</div>
@@ -387,6 +391,12 @@ onMounted(loadSpec);
             <div class="text-fg-muted">待确认</div>
             <div class="mt-1 font-mono text-base font-semibold">
               {{ scan.unknown }}
+            </div>
+          </div>
+          <div>
+            <div class="text-fg-muted">小额</div>
+            <div class="mt-1 font-mono text-base font-semibold">
+              {{ scan.minor }}
             </div>
           </div>
         </div>
@@ -559,9 +569,36 @@ onMounted(loadSpec);
           </div>
         </div>
 
+        <!-- 小额违规：不符合规范但体量太小，搬移不划算 -->
+        <div v-if="minors.length > 0" class="mt-6">
+          <h2 class="mb-2 flex items-center gap-2 text-sm font-semibold">
+            小额违规
+            <UiTag>{{ minors.length }}</UiTag>
+          </h2>
+          <p class="mb-2 text-xs text-fg-faint">
+            不符合规范，但小于 100 MB，搬移收益低于风险，不建议处理。列出仅供了解。
+          </p>
+          <div
+            v-for="item in minors"
+            :key="item.path"
+            class="grid grid-cols-[minmax(180px,1fr)_100px_minmax(220px,1fr)] items-center gap-2 border-b border-border py-1.5 text-xs text-fg-muted"
+          >
+            <span class="min-w-0 truncate" :title="item.path">
+              {{ item.volume }} · {{ item.name }}
+            </span>
+            <span class="font-mono">{{ formatBytes(item.bytes) }}</span>
+            <span class="min-w-0 truncate" :title="item.evidence">
+              {{ typeLabel(item.contentType) }}
+            </span>
+          </div>
+        </div>
+
         <div
           v-if="
-            violations.length === 0 && stale.length === 0 && unknowns.length === 0
+            violations.length === 0 &&
+            stale.length === 0 &&
+            unknowns.length === 0 &&
+            minors.length === 0
           "
           class="py-8 text-center text-sm text-fg-muted"
         >
