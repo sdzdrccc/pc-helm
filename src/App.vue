@@ -3,6 +3,7 @@ import { ref } from "vue";
 import UiSidebar from "./components/ui/UiSidebar.vue";
 import AppManagementPage from "./pages/AppManagementPage.vue";
 import DiskOverviewPage from "./pages/DiskOverviewPage.vue";
+import DiskUsagePage from "./pages/DiskUsagePage.vue";
 import HardwarePage from "./pages/HardwarePage.vue";
 import StartupPage from "./pages/StartupPage.vue";
 import PlaceholderPage from "./pages/PlaceholderPage.vue";
@@ -15,6 +16,7 @@ const active = ref("hardware");
     <UiSidebar v-model:active="active" />
     <HardwarePage v-if="active === 'hardware'" />
     <DiskOverviewPage v-else-if="active === 'disk-overview'" />
+    <DiskUsagePage v-else-if="active === 'disk-usage'" />
     <AppManagementPage v-else-if="active === 'app-management'" />
     <StartupPage v-else-if="active === 'startup'" />
     <PlaceholderPage v-else :id="active" />
