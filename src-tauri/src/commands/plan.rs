@@ -146,16 +146,18 @@ pub fn cancel_plan_scan(control: tauri::State<'_, PlanControl>) {
 /// 只做打开，不修改任何内容。路径必须是已存在的目录。
 #[tauri::command]
 pub fn open_directory(path: String) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+
     let target = std::path::Path::new(&path);
     if !target.is_dir() {
         return Err(format!("目录不存在：{path}"));
     }
 
-    // /select, 会选中该目录本身；比直接打开更明确。
-    // 参数用 quotes 包住，兼容路径中的空格。
-    let argument = format!("/select,\"{path}\"");
+    // 必须用 raw_arg：`arg` 会把 `/select,"C:\path"` 整体转义加引号，
+    // explorer 解析失败就退回默认目录（表现为只打开「桌面」）。
+    // raw_arg 原样传递，explorer 才能正确选中目标。
     std::process::Command::new("explorer.exe")
-        .arg(&argument)
+        .raw_arg(format!("/select,\"{path}\""))
         .spawn()
         .map_err(|e| format!("打开资源管理器失败：{e}"))?;
 

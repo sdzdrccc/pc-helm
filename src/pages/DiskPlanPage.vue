@@ -124,18 +124,21 @@ const unknowns = computed(() =>
   (scan.value?.findings ?? []).filter((f) => f.status === "unknown"),
 );
 
-/// 按盘分组违规项。
-const violationsByVolume = computed(() => {
+/// 按盘分组，键为盘符，组内保持占用降序（后端已排好）。
+function groupByVolume(items: Finding[]): [string, Finding[]][] {
   const groups = new Map<string, Finding[]>();
-  for (const item of violations.value) {
+  for (const item of items) {
     const list = groups.get(item.volume) ?? [];
     list.push(item);
     groups.set(item.volume, list);
   }
-  return Array.from(groups.entries()).sort((a, b) =>
-    a[0].localeCompare(b[0]),
-  );
-});
+  return Array.from(groups.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+}
+
+/// 按盘分组违规项。
+const violationsByVolume = computed(() => groupByVolume(violations.value));
+const staleByVolume = computed(() => groupByVolume(stale.value));
+const unknownByVolume = computed(() => groupByVolume(unknowns.value));
 
 function typeLabel(key: string): string {
   return TYPES.find((t) => t.key === key)?.label ?? key;
@@ -455,25 +458,43 @@ onMounted(loadSpec);
             疑似残留
             <UiTag kind="warning">{{ stale.length }}</UiTag>
           </h2>
-          <div
-            v-for="item in stale"
-            :key="item.path"
-            class="grid grid-cols-[minmax(180px,1fr)_100px_minmax(220px,1fr)_24px] items-center gap-2 border-b border-border py-2 text-xs"
-          >
-            <span class="min-w-0 truncate" :title="item.path">
-              {{ shortPath(item) }}
-            </span>
-            <span class="font-mono">{{ formatBytes(item.bytes) }}</span>
-            <span class="min-w-0 truncate text-fg-muted" :title="item.evidence">
-              {{ item.evidence }}
-            </span>
+          <div v-for="group in staleByVolume" :key="group[0]" class="mb-3">
             <button
-              class="focus-hard flex h-5 w-5 items-center justify-center text-fg-muted transition-colors duration-100 hover:text-fg"
-              :title="`打开 ${shortPath(item)}`"
-              @click="openDir(item.path)"
+              class="focus-hard flex h-7 w-full items-center gap-2 border-b border-strong text-left text-xs font-semibold text-fg-muted transition-colors duration-100 hover:text-fg"
+              @click="toggleCollapse(`stale:${group[0]}`)"
             >
-              <ExternalLink :size="12" />
+              <component
+                :is="isCollapsed(`stale:${group[0]}`) ? ChevronRight : ChevronDown"
+                :size="12"
+              />
+              {{ group[0] }}
+              <span class="font-normal">（{{ group[1].length }}）</span>
             </button>
+            <template v-if="!isCollapsed(`stale:${group[0]}`)">
+              <div
+                v-for="item in group[1]"
+                :key="item.path"
+                class="grid grid-cols-[minmax(180px,1fr)_100px_minmax(220px,1fr)_24px] items-center gap-2 border-b border-border py-2 text-xs"
+              >
+                <span class="min-w-0 truncate" :title="item.path">
+                  {{ shortPath(item) }}
+                </span>
+                <span class="font-mono">{{ formatBytes(item.bytes) }}</span>
+                <span
+                  class="min-w-0 truncate text-fg-muted"
+                  :title="item.evidence"
+                >
+                  {{ item.evidence }}
+                </span>
+                <button
+                  class="focus-hard flex h-5 w-5 items-center justify-center text-fg-muted transition-colors duration-100 hover:text-fg"
+                  :title="`打开 ${shortPath(item)}`"
+                  @click="openDir(item.path)"
+                >
+                  <ExternalLink :size="12" />
+                </button>
+              </div>
+            </template>
           </div>
         </div>
 
@@ -486,35 +507,55 @@ onMounted(loadSpec);
           <p class="mb-2 text-xs text-fg-faint">
             无法识别类型，不算违规。可指定类型，之后不再重复询问。
           </p>
-          <div
-            v-for="item in unknowns.slice(0, 60)"
-            :key="item.path"
-            class="grid grid-cols-[minmax(160px,1fr)_90px_minmax(240px,1fr)_24px] items-center gap-2 border-b border-border py-2 text-xs"
-          >
-            <span class="min-w-0 truncate" :title="item.path">
-              {{ shortPath(item) }}
-            </span>
-            <span class="font-mono">{{ formatBytes(item.bytes) }}</span>
-            <div class="flex min-w-0 gap-1">
-              <button
-                v-for="type in TYPES.filter((t) => t.key !== 'system')"
-                :key="type.key"
-                class="focus-hard shrink-0 border border-border px-1.5 py-0.5 text-fg-muted transition-colors duration-100 hover:border-strong hover:text-fg"
-                @click="assignType(item, type.key)"
-              >
-                {{ type.label }}
-              </button>
-            </div>
+          <div v-for="group in unknownByVolume" :key="group[0]" class="mb-3">
             <button
-              class="focus-hard flex h-5 w-5 items-center justify-center text-fg-muted transition-colors duration-100 hover:text-fg"
-              :title="`打开 ${shortPath(item)}`"
-              @click="openDir(item.path)"
+              class="focus-hard flex h-7 w-full items-center gap-2 border-b border-strong text-left text-xs font-semibold text-fg-muted transition-colors duration-100 hover:text-fg"
+              @click="toggleCollapse(`unknown:${group[0]}`)"
             >
-              <ExternalLink :size="12" />
+              <component
+                :is="
+                  isCollapsed(`unknown:${group[0]}`) ? ChevronRight : ChevronDown
+                "
+                :size="12"
+              />
+              {{ group[0] }}
+              <span class="font-normal">（{{ group[1].length }}）</span>
             </button>
-          </div>
-          <div v-if="unknowns.length > 60" class="py-2 text-xs text-fg-faint">
-            仅显示前 60 项，共 {{ unknowns.length }} 项
+            <template v-if="!isCollapsed(`unknown:${group[0]}`)">
+              <div
+                v-for="item in group[1].slice(0, 60)"
+                :key="item.path"
+                class="grid grid-cols-[minmax(160px,1fr)_90px_minmax(240px,1fr)_24px] items-center gap-2 border-b border-border py-2 text-xs"
+              >
+                <span class="min-w-0 truncate" :title="item.path">
+                  {{ shortPath(item) }}
+                </span>
+                <span class="font-mono">{{ formatBytes(item.bytes) }}</span>
+                <div class="flex min-w-0 gap-1">
+                  <button
+                    v-for="type in TYPES.filter((t) => t.key !== 'system')"
+                    :key="type.key"
+                    class="focus-hard shrink-0 border border-border px-1.5 py-0.5 text-fg-muted transition-colors duration-100 hover:border-strong hover:text-fg"
+                    @click="assignType(item, type.key)"
+                  >
+                    {{ type.label }}
+                  </button>
+                </div>
+                <button
+                  class="focus-hard flex h-5 w-5 items-center justify-center text-fg-muted transition-colors duration-100 hover:text-fg"
+                  :title="`打开 ${shortPath(item)}`"
+                  @click="openDir(item.path)"
+                >
+                  <ExternalLink :size="12" />
+                </button>
+              </div>
+              <div
+                v-if="group[1].length > 60"
+                class="py-2 text-xs text-fg-faint"
+              >
+                仅显示前 60 项，该盘共 {{ group[1].length }} 项
+              </div>
+            </template>
           </div>
         </div>
 
