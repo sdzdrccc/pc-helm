@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref } from "vue";
+import type { Component } from "vue";
 import UiSidebar from "./components/ui/UiSidebar.vue";
 import AppManagementPage from "./pages/AppManagementPage.vue";
 import DiskOverviewPage from "./pages/DiskOverviewPage.vue";
@@ -10,17 +11,35 @@ import StartupPage from "./pages/StartupPage.vue";
 import PlaceholderPage from "./pages/PlaceholderPage.vue";
 
 const active = ref("hardware");
+
+const pages: Record<string, Component> = {
+  hardware: HardwarePage,
+  "disk-overview": DiskOverviewPage,
+  "disk-plan": DiskPlanPage,
+  "disk-usage": DiskUsagePage,
+  "app-management": AppManagementPage,
+  startup: StartupPage,
+};
+
+/// 当前页面。未实现的模块落到占位页。
+const currentPage = computed<Component>(
+  () => pages[active.value] ?? PlaceholderPage,
+);
+
+/// 只有占位页需要 id 参数。
+const pageProps = computed(() =>
+  currentPage.value === PlaceholderPage ? { id: active.value } : {},
+);
 </script>
 
 <template>
   <div class="flex h-full w-full bg-bg text-fg">
     <UiSidebar v-model:active="active" />
-    <HardwarePage v-if="active === 'hardware'" />
-    <DiskOverviewPage v-else-if="active === 'disk-overview'" />
-    <DiskPlanPage v-else-if="active === 'disk-plan'" />
-    <DiskUsagePage v-else-if="active === 'disk-usage'" />
-    <AppManagementPage v-else-if="active === 'app-management'" />
-    <StartupPage v-else-if="active === 'startup'" />
-    <PlaceholderPage v-else :id="active" />
+    <!-- KeepAlive：切菜单不销毁页面实例。
+         否则扫描结果、滚动位置全丢，回来还得重扫一遍。
+         key 用菜单 id：占位页被多个菜单复用，没有 key 会互相污染。 -->
+    <KeepAlive>
+      <component :is="currentPage" :key="active" v-bind="pageProps" />
+    </KeepAlive>
   </div>
 </template>
