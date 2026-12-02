@@ -2,8 +2,8 @@
 
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, KEY_READ,
-    REG_VALUE_TYPE, REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY,
+    KEY_READ, REG_VALUE_TYPE, REG_SZ,
 };
 
 /// 读取指定键下的 REG_SZ 值；键不存在或值不是字符串时返回空串。
@@ -166,4 +166,36 @@ pub(crate) fn read_reg_qword(
         RegCloseKey(hkey).ok()?;
     }
     Ok(data)
+}
+
+/// 写入 DWORD 值；键不存在时自动创建。
+pub(crate) fn write_reg_dword(
+    root: HKEY,
+    subkey: PCWSTR,
+    value: PCWSTR,
+    data: u32,
+) -> windows::core::Result<()> {
+    use windows::Win32::System::Registry::{RegSetValueExW, REG_DWORD, KEY_SET_VALUE};
+
+    let mut hkey = HKEY::default();
+    unsafe {
+        RegCreateKeyExW(
+            root,
+            subkey,
+            Some(0),
+            None,
+            windows::Win32::System::Registry::REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut hkey,
+            None,
+        )
+        .ok()?;
+
+        let bytes = data.to_le_bytes();
+        let result = RegSetValueExW(hkey, value, Some(0), REG_DWORD, Some(&bytes));
+        RegCloseKey(hkey).ok()?;
+        result.ok()?;
+    }
+    Ok(())
 }

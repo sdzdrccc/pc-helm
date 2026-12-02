@@ -10,6 +10,7 @@ import DiskUsagePage from "./pages/DiskUsagePage.vue";
 import HardwarePage from "./pages/HardwarePage.vue";
 import SettingsPage from "./pages/SettingsPage.vue";
 import StartupPage from "./pages/StartupPage.vue";
+import SystemOptimizePage from "./pages/SystemOptimizePage.vue";
 import PlaceholderPage from "./pages/PlaceholderPage.vue";
 
 const active = ref("hardware");
@@ -18,6 +19,7 @@ const dialogs = ref<InstanceType<typeof AppDialogs> | null>(null);
 
 const pages: Record<string, Component> = {
   hardware: HardwarePage,
+  "system-optimize": SystemOptimizePage,
   "disk-overview": DiskOverviewPage,
   "disk-plan": DiskPlanPage,
   "disk-usage": DiskUsagePage,

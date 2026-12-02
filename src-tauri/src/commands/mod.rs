@@ -2,6 +2,7 @@ pub mod apps;
 pub mod device;
 pub mod disk;
 pub mod hardware;
+pub mod optimize;
 pub mod plan;
 pub mod settings;
 pub mod startup;

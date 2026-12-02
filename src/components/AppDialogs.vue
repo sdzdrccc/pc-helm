@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
+import { getVersion } from "@tauri-apps/api/app";
 import {
   ArrowUpRight,
   Check,
@@ -38,8 +39,9 @@ type UpdateState =
   | { kind: "failed"; reason: string };
 const update = ref<UpdateState>({ kind: "idle" });
 
-const CURRENT_VERSION = "0.1.0";
-const REPO = "sdzdrcc/pc-helm";
+/// 版本号从应用元数据读，避免和 package.json / tauri.conf.json 脱节。
+const currentVersion = ref("—");
+const REPO = "sdzdrccc/pc-helm";
 const REPO_URL = `https://github.com/${REPO}`;
 
 const themeOptions: { id: ThemeMode; label: string; icon: typeof Sun }[] = [
@@ -47,6 +49,14 @@ const themeOptions: { id: ThemeMode; label: string; icon: typeof Sun }[] = [
   { id: "light", label: "浅色", icon: Sun },
   { id: "dark", label: "深色", icon: Moon },
 ];
+
+onMounted(async () => {
+  try {
+    currentVersion.value = await getVersion();
+  } catch {
+    // 读不到就保留占位符，不影响其它功能。
+  }
+});
 
 /// 打开某个弹窗。
 function open(kind: "appearance" | "help" | "update" | "about") {
@@ -104,7 +114,12 @@ async function checkUpdate() {
       { headers: { Accept: "application/vnd.github+json" } },
     );
     if (response.status === 404) {
-      update.value = { kind: "latest", version: CURRENT_VERSION };
+      // 仓库没有发布过 Release 不等于「已是最新」。
+      // 早先这里直接回 latest，等于把 404 当成成功，是假绿。
+      update.value = {
+        kind: "failed",
+        reason: "仓库暂无 Release 记录，无法比对版本",
+      };
       return;
     }
     if (!response.ok) {
@@ -123,14 +138,14 @@ async function checkUpdate() {
       update.value = { kind: "failed", reason: "响应里没有版本号" };
       return;
     }
-    if (compareVersions(latest, CURRENT_VERSION) > 0) {
+    if (compareVersions(latest, currentVersion.value) > 0) {
       update.value = {
         kind: "available",
         version: latest,
         url: data.html_url ?? REPO_URL,
       };
     } else {
-      update.value = { kind: "latest", version: CURRENT_VERSION };
+      update.value = { kind: "latest", version: currentVersion.value };
     }
   } catch (e) {
     update.value = {
@@ -249,7 +264,7 @@ defineExpose({ open });
     </div>
 
     <p class="mt-3 text-xs text-fg-faint">
-      当前版本 {{ CURRENT_VERSION }} · 检查源 GitHub Releases
+      当前版本 {{ currentVersion }} · 检查源 GitHub Releases
     </p>
 
     <template #footer>
@@ -278,7 +293,7 @@ defineExpose({ open });
   <UiDialog :open="current === 'about'" heading="关于 PC Helm" :width="460" @close="close">
     <div class="mb-4 flex items-baseline gap-2">
       <span class="font-mono text-lg font-semibold tracking-tight">PC HELM</span>
-      <span class="font-mono text-xs text-fg-muted">v{{ CURRENT_VERSION }}</span>
+      <span class="font-mono text-xs text-fg-muted">v{{ currentVersion }}</span>
     </div>
     <p class="mb-4 text-xs leading-relaxed text-fg-muted">
       掌控电脑 —— 极简、精准、定向、专攻的 Windows 系统工具。

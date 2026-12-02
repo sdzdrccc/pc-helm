@@ -14,6 +14,7 @@ import {
   Rocket,
   Settings,
   Sun,
+  Zap,
 } from "@lucide/vue";
 
 const props = defineProps<{ active: string }>();
@@ -50,6 +51,7 @@ const diskItems = [
 
 const systemItems = [
   { id: "hardware", label: "硬件信息", icon: Activity, ready: true },
+  { id: "system-optimize", label: "系统优化", icon: Zap, ready: true },
   { id: "default-apps", label: "默认应用", icon: AppWindow, ready: false },
   { id: "app-management", label: "应用管理", icon: AppWindow, ready: true },
   { id: "context-menu", label: "右键菜单", icon: MousePointer2, ready: false },

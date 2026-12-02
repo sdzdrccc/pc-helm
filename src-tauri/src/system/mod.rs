@@ -1,11 +1,15 @@
 pub mod apps;
+pub mod defender;
 pub mod device;
 pub mod disk;
 pub mod hardware;
+pub mod optimize;
 pub mod plan;
 pub mod registry;
 pub mod settings_store;
 pub mod spec_store;
 pub mod startup;
+pub mod tweaks;
+pub mod update_pause;
 pub mod usage;
 pub mod wmi;
