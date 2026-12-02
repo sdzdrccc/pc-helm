@@ -41,7 +41,7 @@ const tabs = [
 
 const diskItems = [
   { id: "disk-overview", label: "磁盘概览", icon: HardDrive, ready: true },
-  { id: "disk-plan", label: "磁盘规划", icon: HardDrive, ready: false },
+  { id: "disk-plan", label: "磁盘规划", icon: HardDrive, ready: true },
   { id: "disk-usage", label: "磁盘占用", icon: HardDrive, ready: true },
 ];
 

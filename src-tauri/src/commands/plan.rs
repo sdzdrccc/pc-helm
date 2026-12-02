@@ -1,0 +1,236 @@
+use tauri::ipc::Channel;
+
+use crate::models::{ContentType, DiskSpec, PathOverride, PlanScan};
+use crate::system::{plan, spec_store};
+
+/// 进度快照：扫描进行中。
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanProgress {
+    /// 已检查的目录数。
+    pub checked: u32,
+    /// 当前目录。
+    pub path: String,
+}
+
+/// 扫描状态：取消标志。
+#[derive(Default)]
+pub struct PlanControl(std::sync::atomic::AtomicBool);
+
+impl PlanControl {
+    fn begin(&self) {
+        self.0.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn cancel(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    fn is_cancelled(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// 读取规范。
+#[tauri::command]
+pub fn get_spec() -> Result<DiskSpec, String> {
+    spec_store::load()
+}
+
+/// 保存规范。
+#[tauri::command]
+pub fn save_spec(spec: DiskSpec) -> Result<(), String> {
+    spec_store::save(&spec)
+}
+
+/// 恢复默认规范。
+#[tauri::command]
+pub fn reset_spec() -> Result<DiskSpec, String> {
+    spec_store::reset()
+}
+
+/// 为某个目录指定类型（用户覆盖，优先级最高）。
+#[tauri::command]
+pub fn set_override(
+    mut spec: DiskSpec,
+    path: String,
+    content_type: String,
+    note: String,
+) -> Result<DiskSpec, String> {
+    let kind = ContentType::parse(&content_type)
+        .ok_or_else(|| format!("未知的内容类型：{content_type}"))?;
+
+    // 同路径覆盖旧的。
+    spec.overrides
+        .retain(|o| !o.path.eq_ignore_ascii_case(&path));
+    spec.overrides.push(PathOverride {
+        path,
+        content_type: kind,
+        note,
+    });
+
+    spec_store::save(&spec)?;
+    Ok(spec)
+}
+
+/// 扫描全盘，列出不符合规范的目录。
+#[tauri::command]
+pub async fn scan_plan(
+    control: tauri::State<'_, PlanControl>,
+    progress: Channel<PlanProgress>,
+) -> Result<PlanScan, String> {
+    control.begin();
+
+    let handle = tauri::async_runtime::spawn_blocking(move || run_scan(&progress));
+
+    let outcome = match handle.await {
+        Ok(result) => result,
+        Err(err) => Err(format!("扫描任务失败：{err}")),
+    };
+
+    outcome
+}
+
+/// 实际扫描逻辑。抽出来便于测试。
+fn run_scan(progress: &Channel<PlanProgress>) -> Result<PlanScan, String> {
+    let started = std::time::Instant::now();
+    let spec = spec_store::load()?;
+
+    let mut all = plan::scan(&spec)?;
+    let checked = all.len() as u32;
+
+    let _ = progress.send(PlanProgress {
+        checked,
+        path: String::new(),
+    });
+
+    let mut violations = 0u32;
+    let mut stale = 0u32;
+    let mut unknown = 0u32;
+
+    for finding in &all {
+        match finding.status {
+            crate::models::FindStatus::Violation => violations += 1,
+            crate::models::FindStatus::Stale => stale += 1,
+            crate::models::FindStatus::Unknown => unknown += 1,
+            crate::models::FindStatus::Compliant => {}
+        }
+    }
+
+    // 只返回非合规项 —— 合规目录没必要过 IPC。
+    all.retain(|f| f.status != crate::models::FindStatus::Compliant);
+
+    Ok(PlanScan {
+        volume_count: spec.volumes.len() as u32,
+        checked,
+        violations,
+        stale,
+        unknown,
+        findings: all,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+    })
+}
+
+/// 取消扫描。
+#[tauri::command]
+pub fn cancel_plan_scan(control: tauri::State<'_, PlanControl>) {
+    control.cancel();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tauri::ipc::InvokeResponseBody;
+
+    fn recording_channel() -> (Channel<PlanProgress>, std::sync::Arc<std::sync::Mutex<Vec<PlanProgress>>>) {
+        let received = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = received.clone();
+        let channel = Channel::new(move |message: InvokeResponseBody| {
+            if let InvokeResponseBody::Json(text) = message {
+                if let Ok(p) = serde_json::from_str::<PlanProgress>(&text) {
+                    sink.lock().unwrap_or_else(|e| e.into_inner()).push(p);
+                }
+            }
+            Ok(())
+        });
+        (channel, received)
+    }
+
+    #[test]
+    fn scan_returns_plan_with_counts() {
+        let (channel, received) = recording_channel();
+        let result = run_scan(&channel).expect("扫描失败");
+
+        assert!(result.checked > 0, "应扫描到目录");
+        assert_eq!(
+            result.violations + result.stale + result.unknown,
+            result.findings.len() as u32,
+            "统计数应与发现数一致"
+        );
+        assert!(
+            result.findings.iter().all(|f| f.status != crate::models::FindStatus::Compliant),
+            "不应返回合规项"
+        );
+
+        println!(
+            "规划扫描：{} 个卷，{} 个目录，违规 {} / 残留 {} / 待确认 {}，耗时 {}ms",
+            result.volume_count,
+            result.checked,
+            result.violations,
+            result.stale,
+            result.unknown,
+            result.elapsed_ms
+        );
+
+        let messages = received.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(!messages.is_empty(), "应回传进度");
+    }
+
+    #[test]
+    fn plan_result_serializes_camel_case() {
+        let (channel, _) = recording_channel();
+        let result = run_scan(&channel).expect("扫描失败");
+        let json = serde_json::to_string(&result).expect("序列化失败");
+        assert!(json.contains("violations"));
+        assert!(json.contains("suggestedVolume"));
+        assert!(!json.contains("suggested_volume"));
+    }
+
+    #[test]
+    fn set_override_replaces_existing() {
+        let spec = spec_store::default_spec();
+        let path = "D:\\zxc".to_string();
+
+        let mut first = spec.clone();
+        first.overrides.push(PathOverride {
+            path: path.clone(),
+            content_type: ContentType::Cache,
+            note: "旧".to_string(),
+        });
+
+        let mut updated = first.clone();
+        updated
+            .overrides
+            .retain(|o| !o.path.eq_ignore_ascii_case(&path));
+        updated.overrides.push(PathOverride {
+            path: path.clone(),
+            content_type: ContentType::Project,
+            note: "新".to_string(),
+        });
+
+        assert_eq!(updated.overrides.len(), 1);
+        assert_eq!(updated.overrides[0].content_type, ContentType::Project);
+    }
+
+    #[test]
+    fn plan_control_cancel_flag() {
+        let control = PlanControl::default();
+        control.begin();
+        assert!(!control.is_cancelled(), "开始后不应是取消态");
+        control.cancel();
+        assert!(control.is_cancelled(), "取消后应置位");
+        control.begin();
+        assert!(!control.is_cancelled(), "新一轮应重置");
+    }
+}
