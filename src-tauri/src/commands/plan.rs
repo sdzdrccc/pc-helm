@@ -39,6 +39,9 @@ pub fn get_spec() -> Result<DiskSpec, String> {
 }
 
 /// 保存规范。
+///
+/// 注意：返回 `()`，前端**不要**拿返回值覆盖本地 spec 对象。
+/// 前端自己维护规范状态，这里只负责落盘。
 #[tauri::command]
 pub fn save_spec(spec: DiskSpec) -> Result<(), String> {
     spec_store::save(&spec)

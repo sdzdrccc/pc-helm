@@ -146,7 +146,8 @@ async function save() {
   if (!spec.value) return;
   error.value = "";
   try {
-    spec.value = await invoke<DiskSpec>("save_spec", { spec: spec.value });
+    // 后端 save_spec 只返回 ()，不要拿它的返回值覆盖本地 spec。
+    await invoke("save_spec", { spec: spec.value });
     dirty.value = false;
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
@@ -292,7 +293,12 @@ onMounted(loadSpec);
             :disabled="volume.drive.toUpperCase() === 'C' && type.key !== 'system'"
             @click="toggleType(volume, type.key)"
           >
-            <Check v-if="volume.allowedTypes.includes(type.key)" :size="12" />
+            <span class="inline-flex w-3 shrink-0 justify-center">
+              <Check
+                v-if="volume.allowedTypes.includes(type.key)"
+                :size="12"
+              />
+            </span>
             {{ type.label }}
           </button>
         </div>
