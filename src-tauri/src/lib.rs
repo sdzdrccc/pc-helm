@@ -22,6 +22,7 @@ pub fn run() {
             commands::plan::scan_plan,
             commands::plan::cancel_plan_scan,
             commands::plan::open_directory,
+            commands::plan::open_url,
             commands::settings::get_settings,
             commands::settings::save_settings,
             commands::settings::ignore_path,

@@ -56,8 +56,15 @@
   --hatch-line: 1px;
 }
 
+/*
+ * 暗色令牌。
+ * 两个入口共用同一组值：
+ *   1. 系统偏好暗 + 用户没强制亮色（跟随系统）
+ *   2. 用户手动选了「暗色」
+ * CSS 没有 mixin，只能写两遍；改这里时两处必须同步。
+ */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #0a0a0a;
     --surface: #141414;
     --surface-raised: #1c1c1c;
@@ -69,6 +76,19 @@
     --accent: #ffffff;
     --accent-fg: #000000;
   }
+}
+
+:root[data-theme="dark"] {
+  --bg: #0a0a0a;
+  --surface: #141414;
+  --surface-raised: #1c1c1c;
+  --fg: #fafafa;
+  --fg-muted: #a3a3a3;
+  --fg-faint: #666666;
+  --border: #333333;
+  --border-strong: #fafafa;
+  --accent: #ffffff;
+  --accent-fg: #000000;
 }
 
 @theme inline {

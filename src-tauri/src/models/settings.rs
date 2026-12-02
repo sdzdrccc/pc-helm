@@ -12,6 +12,13 @@ pub struct AppSettings {
     pub minor_threshold_mb: u64,
     /// 忽略的目录路径。命中的目录不报违规，但仍计入父目录大小。
     pub ignored_paths: Vec<String>,
+    /// 界面主题：system / light / dark。
+    #[serde(default = "default_theme")]
+    pub theme: String,
+}
+
+fn default_theme() -> String {
+    "system".to_string()
 }
 
 impl AppSettings {
@@ -37,6 +44,9 @@ impl AppSettings {
 
     /// 把越界的数值拉回合法范围。
     pub fn clamp(&mut self) {
+        if !matches!(self.theme.as_str(), "system" | "light" | "dark") {
+            self.theme = default_theme();
+        }
         self.scan_depth = self.scan_depth.clamp(Self::DEPTH_MIN, Self::DEPTH_MAX);
         self.minor_threshold_mb = self
             .minor_threshold_mb
@@ -55,6 +65,7 @@ impl Default for AppSettings {
             // 100 MB：更小的目录搬移收益低于风险。
             minor_threshold_mb: 100,
             ignored_paths: Vec::new(),
+            theme: default_theme(),
         }
     }
 }
@@ -78,6 +89,7 @@ mod tests {
             scan_depth: 999,
             minor_threshold_mb: 999_999,
             ignored_paths: vec![],
+            theme: "system".to_string(),
         };
         settings.clamp();
         assert_eq!(settings.scan_depth, AppSettings::DEPTH_MAX);

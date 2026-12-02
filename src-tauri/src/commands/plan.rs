@@ -145,6 +145,30 @@ pub fn cancel_plan_scan(control: tauri::State<'_, PlanControl>) {
     control.cancel();
 }
 
+/// 用系统默认浏览器打开链接。
+///
+/// 只放行 http/https：这个入口用于「关于」和「检查更新」，
+/// 不接受 file:// 之类可能被滥用的协议。
+#[tauri::command]
+pub fn open_url(url: String) -> Result<(), String> {
+    let lower = url.to_lowercase();
+    if !lower.starts_with("http://") && !lower.starts_with("https://") {
+        return Err(format!("只允许打开 http/https 链接：{url}"));
+    }
+
+    // 拒绝带换行的输入，避免命令行参数被截断或注入。
+    if url.contains('\n') || url.contains('\r') {
+        return Err("链接包含非法字符".to_string());
+    }
+
+    std::process::Command::new("rundll32.exe")
+        .args(["url.dll,FileProtocolHandler", &url])
+        .spawn()
+        .map_err(|e| format!("打开链接失败：{e}"))?;
+
+    Ok(())
+}
+
 /// 在系统资源管理器中打开目录。
 ///
 /// 只做打开，不修改任何内容。路径必须是已存在的目录。

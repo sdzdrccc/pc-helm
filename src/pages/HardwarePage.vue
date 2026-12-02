@@ -26,7 +26,9 @@ async function load() {
   refreshing.value = true;
   error.value = "";
   try {
-    sections.value = await invoke<HardwareSection[]>("get_hardware_info");
+    // 后端异常时可能返回 null，不能直接当数组用。
+    const result = await invoke<HardwareSection[] | null>("get_hardware_info");
+    sections.value = result ?? [];
     if (sections.value.length > 0 && expanded.value === null) {
       expanded.value = sections.value[0].title;
     }

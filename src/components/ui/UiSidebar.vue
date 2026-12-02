@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from "vue";
+import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import {
   Activity,
@@ -17,7 +17,10 @@ import {
 } from "@lucide/vue";
 
 const props = defineProps<{ active: string }>();
-const emit = defineEmits<{ (e: "update:active", value: string): void }>();
+const emit = defineEmits<{
+  (e: "update:active", value: string): void;
+  (e: "menu", id: string): void;
+}>();
 
 interface DeviceInfo {
   name: string;
@@ -74,21 +77,39 @@ function switchTab(next: "disk" | "system") {
 }
 
 const menuOpen = ref(false);
+const triggerRef = ref<HTMLElement | null>(null);
+const panelRef = ref<HTMLElement | null>(null);
+
+/// 点击卡片外部时收起。卡片和触发按钮内部的点击不算。
+function onDocumentClick(event: MouseEvent) {
+  if (!menuOpen.value) return;
+  const target = event.target as Node | null;
+  if (!target) return;
+  if (panelRef.value?.contains(target) || triggerRef.value?.contains(target)) {
+    return;
+  }
+  menuOpen.value = false;
+}
+
+onMounted(() => document.addEventListener("click", onDocumentClick));
+onBeforeUnmount(() => document.removeEventListener("click", onDocumentClick));
 
 const menuItems = [
   { id: "settings", label: "设置", icon: Settings },
   { id: "appearance", label: "外观", icon: Sun },
   { id: "help", label: "帮助", icon: CircleHelp },
-  { id: "check-update", label: "检查更新", icon: RefreshCw },
+  { id: "update", label: "检查更新", icon: RefreshCw },
   { id: "about", label: "关于pc helm", icon: Info, tag: "0.1.0" },
 ] as const;
 
-/// 目前只接了「设置」，其余四项尚未实现，保持弹窗关闭即可。
+/// 底部菜单：设置跳页面，其余四项交给上层弹窗。
 function onMenuClick(id: string) {
   menuOpen.value = false;
   if (id === "settings") {
     emit("update:active", "settings");
+    return;
   }
+  emit("menu", id);
 }
 </script>
 
@@ -140,6 +161,7 @@ function onMenuClick(id: string) {
 
     <div class="shrink-0 px-4 pb-4 pt-3">
       <button
+        ref="triggerRef"
         class="focus-hard flex h-12 w-full items-center gap-2.5 border border-border bg-bg px-2.5 text-left transition-colors duration-100 hover:border-strong"
         :aria-expanded="menuOpen"
         @click="menuOpen = !menuOpen"
@@ -160,6 +182,7 @@ function onMenuClick(id: string) {
 
     <div
       v-if="menuOpen"
+      ref="panelRef"
       class="absolute bottom-[76px] left-3 z-10 border border-strong bg-bg"
       style="width: 196px"
       role="menu"
