@@ -60,6 +60,14 @@ const groups = computed(() => {
   return Array.from(map.entries());
 });
 
+/// 提示是否显示：只在「该项仍未完成」时提示。
+/// 用户去设置里改完、回来刷新后，项变成已完成，提示自动消失。
+const protectedVisible = computed(() => {
+  if (!protectedTitle.value) return false;
+  const item = tweaks.value.find((t) => t.title === protectedTitle.value);
+  return item ? !item.optimized : false;
+});
+
 /// 已优化的项数。
 const optimizedCount = computed(
   () => tweaks.value.filter((item) => item.optimized).length,
@@ -227,7 +235,7 @@ onMounted(loadAll);
       </div>
 
       <div
-        v-if="protectedTitle"
+        v-if="protectedVisible"
         class="outline-warning mb-4 space-y-2 border p-3 text-xs"
       >
         <div class="flex items-start gap-2">
@@ -235,7 +243,7 @@ onMounted(loadAll);
           <span>
             「{{ protectedTitle }}」被系统独占保护。Win11 25H2 起，UAC 开启时
             任务栏相关设置在注册表层不允许第三方写入（管理员权限也不行），
-            必须在任务栏设置里手动调整。
+            必须在任务栏设置里手动调整；改完回到这里点「刷新」即可，提示会自动消失。
           </span>
         </div>
         <div class="pl-5">
